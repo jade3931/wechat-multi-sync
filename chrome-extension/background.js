@@ -105,7 +105,7 @@ async function runFillOn(tabId, platformId, payload, phase) {
   const rs = (results || []).map((r) => r.result).filter(Boolean);
   const good = rs.find((r) => r.ok && r.method && r.method !== "clipboard");
   if (good) return good;
-  const diag = rs.find((r) => r.message && r.message.includes("检测到"));
+  const diag = rs.find((r) => r.message && r.message.includes("编辑区域"));
   return diag || rs[0] || { ok: false, message: "适配器无返回" };
 }
 

@@ -107,34 +107,55 @@
     return pasteData(el, html, plainFallback || html.replace(/<[^>]+>/g, " "));
   }
 
+  // 把光标真正放进 contenteditable（部分编辑器要求有选区才接受粘贴）
+  function placeCaret(el, atStart = true) {
+    try {
+      const sel = window.getSelection();
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      range.collapse(atStart);
+      sel.removeAllRanges();
+      sel.addRange(range);
+    } catch (e) {}
+  }
+
+  // 填充诊断（失败时随结果回报，用于定位编辑器行为）
+  let lastFillDiag = "";
+
   // 富文本编辑器（Draft.js / ProseMirror / Quill）的可靠填充：
-  // 粘贴 → 校验内容确实写入 → 重试 → execCommand insertHTML 兜底
-  // htmlOnly=true 时只给 text/html：部分编辑器（简书）取粘贴事件时优先读
-  // text/plain，双格式会被它拿到 Markdown 源码原样显示
+  // 光标就位 → 粘贴 → 校验 → insertHTML → 平文本。记录每步诊断。
   async function fillRichEditor(el, html, plain, htmlOnly) {
     const okLen = Math.min(50, Math.max(20, Math.floor((plain || "").length / 8)));
     const len = () => (el.textContent || "").trim().length;
+    const steps = [];
     for (let i = 0; i < 2; i++) {
       try { el.click(); } catch (e) {}
       el.focus();
+      placeCaret(el);
       if (htmlOnly) pasteData(el, html, null);
       else pasteData(el, html, plain);
       await sleep(1800);
+      steps.push(`paste${i}:${len()}`);
       if (len() >= okLen) return "paste-html";
       await sleep(1200);
     }
     el.focus();
+    placeCaret(el);
     try {
       document.execCommand("insertHTML", false, html);
     } catch (e) {}
     await sleep(800);
+    steps.push(`iHTML:${len()}`);
     if (len() >= okLen) return "insertHTML";
-    // 第三级：插入平文本（丢格式保内容）
+    // 最后一级：插入平文本（丢格式保内容）
     el.focus();
+    placeCaret(el);
     try {
       document.execCommand("insertText", false, plain || html.replace(/<[^>]+>/g, " "));
     } catch (e) {}
     await sleep(800);
+    steps.push(`iText:${len()}`);
+    lastFillDiag = `编辑器=${el.tagName}.${String(el.className).slice(0, 50)} 尝试[${steps.join(" ")}] 阈值=${okLen}`;
     if (len() >= okLen) return "insertText";
     return null;
   }
@@ -336,9 +357,16 @@
     }
     let diag = "";
     try {
-      const ces = document.querySelectorAll("[contenteditable='true']").length;
+      const ces = Array.from(document.querySelectorAll("[contenteditable='true']"))
+        .slice(0, 3)
+        .map((e) => `${e.tagName}.${String(e.className).slice(0, 40)}`)
+        .join(" / ");
       const iframes = document.querySelectorAll("iframe").length;
-      diag = ces ? `（本 frame 检测到 ${ces} 个编辑区域）` : "（本 frame 无编辑区域" + (iframes ? `，${iframes} 个 iframe）` : "）");
+      if (ces) {
+        diag = `（编辑区域: ${ces}${lastFillDiag ? " | " + lastFillDiag : ""}）`;
+      } else {
+        diag = "（本 frame 无编辑区域" + (iframes ? `，${iframes} 个 iframe）` : "）");
+      }
     } catch (e) {}
     const msg = message + diag;
     showOverlay(msg, 15000);
@@ -721,6 +749,7 @@
       const findEditor = () =>
         qVisible([
           ".ProseMirror[contenteditable='true']",
+          ".public-DraftEditor-content[contenteditable='true']",
           ".editor-content[contenteditable='true']",
           'div[contenteditable="true"][data-placeholder*="正文"]',
           '[contenteditable="true"][data-placeholder*="请输入"]',
