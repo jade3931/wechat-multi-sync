@@ -66,6 +66,49 @@
     return false;
   }
 
+  // 按文本查找可见按钮（getBoundingClientRect 判定可见性：
+  // offsetParent 对 position:fixed 元素返回 null，会把固定底栏里的「发布」误判为隐藏）
+  function findButtonByText(texts) {
+    const all = Array.from(
+      document.querySelectorAll("button, a, [role=button], span, div")
+    );
+    for (const t of texts) {
+      const el = all.find((e) => {
+        if (!e.textContent || e.textContent.trim() !== t) return false;
+        // 叶子节点或明确的按钮语义
+        if (e.children.length > 0 && !e.matches("button, a, [role=button]")) return false;
+        const r = e.getBoundingClientRect();
+        if (r.width < 20 || r.height < 12) return false;
+        const cs = getComputedStyle(e);
+        return cs.display !== "none" && cs.visibility !== "hidden" && cs.opacity !== "0";
+      });
+      if (el) return el;
+    }
+    return null;
+  }
+
+  // 模拟真实点击序列（部分 React 组件只响应 mousedown/mouseup）
+  function realClick(el) {
+    try {
+      el.scrollIntoView({ block: "center" });
+    } catch (e) {}
+    const r = el.getBoundingClientRect();
+    const opts = {
+      bubbles: true,
+      cancelable: true,
+      clientX: r.left + r.width / 2,
+      clientY: r.top + r.height / 2,
+    };
+    ["pointerdown", "mousedown", "pointerup", "mouseup", "click"].forEach((type) => {
+      try {
+        el.dispatchEvent(new (type.startsWith("pointer") ? PointerEvent : MouseEvent)(type, opts));
+      } catch (e) {
+        try { el.dispatchEvent(new MouseEvent(type, opts)); } catch (e2) {}
+      }
+    });
+    try { el.click(); } catch (e) {}
+  }
+
   // React 受控组件兼容的赋值
   function setNativeValue(el, value) {
     const proto =
@@ -898,30 +941,33 @@
               coverOk = (await uploadImages(coverInput, [p.imageData[0]], 1)) > 0;
             }
           } catch (e) { /* 封面选填，失败忽略 */ }
-          // 发布按钮在页面最底部（封面/导语/阅读权限下方）：滚动 + 自动点击
-          window.scrollTo(0, document.body.scrollHeight);
-          await sleep(1500);
-          let clickedPublish = false;
-          const btns = Array.from(document.querySelectorAll("button, a, [role=button]"));
-          const pub = btns.find(
-            (e) => e.textContent.trim() === "发布" && e.offsetParent !== null
-          );
-          if (pub) {
-            try {
-              pub.click();
-              clickedPublish = true;
-            } catch (e) {}
+          // 发布按钮在页面最底部（封面/导语/阅读权限下方）：
+          // 渐进式滚动整页触发懒加载渲染，再查找并点击
+          const total = document.body.scrollHeight;
+          for (let y = 0; y < total; y += 600) {
+            window.scrollTo(0, y);
+            await sleep(150);
+          }
+          window.scrollTo(0, total);
+          await sleep(1200);
+
+          const publishTexts = ["发布文章", "发表文章", "发布", "发表"];
+          let pub = findButtonByText(publishTexts);
+          if (!pub) {
+            // 滚动可能触发底栏懒渲染，再等一轮重找
             await sleep(2000);
+            pub = findButtonByText(publishTexts);
+          }
+          let clickedPublish = false;
+          if (pub) {
+            realClick(pub);
+            clickedPublish = true;
+            await sleep(2500);
             // 发布确认弹窗：点「发布/确认/确定」
-            const confirm = Array.from(
-              document.querySelectorAll("button, a, [role=button]")
-            ).find(
-              (e) =>
-                ["发布", "确认", "确定"].includes(e.textContent.trim()) &&
-                e.offsetParent !== null
-            );
+            const confirm = findButtonByText(["发布", "确认", "确定", "确认发布"]);
             if (confirm) {
-              try { confirm.click(); } catch (e) {}
+              realClick(confirm);
+              await sleep(1500);
             }
           }
           return {
@@ -929,7 +975,7 @@
             method: m,
             message: clickedPublish
               ? `已自动填充并点击发布${coverOk ? "（封面已传文章首图）" : "（封面请手动补，选填）"}`
-              : "已自动填充并滚动到页面底部：发布按钮在「阅读权限」下方，请手动点击「发布」",
+              : "已填充并滚到页底但未找到发布按钮（按钮文本可能是「发表文章」），请手动点击；内容不会丢失",
           };
         }
         return clipboardFallback(p.markdown, p.html, "头条文章编辑器填充失败，内容已复制，请手动粘贴");
