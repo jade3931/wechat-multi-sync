@@ -109,6 +109,198 @@ async function runFillOn(tabId, platformId, payload, phase) {
   return diag || rs[0] || { ok: false, message: "适配器无返回" };
 }
 
+// ---------- 主世界填充兜底 ----------
+// 部分编辑器会忽略 ISOLATED world 的合成事件；用 chrome.debugger 在页面
+// 主世界执行同样的填充逻辑，绕过隔离环境限制。以下函数必须完全自包含
+//（会被序列化后在主世界执行，不能引用本文件其他变量）。
+
+async function mwFillToutiao(p) {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  try {
+    // 标题：textarea（React 受控），用原生 setter 赋值 + input 事件
+    const ta =
+      document.querySelector('textarea[placeholder*="文章标题"]') ||
+      document.querySelector('textarea[placeholder*="标题"]');
+    if (ta) {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set;
+      setter.call(ta, String(p.title || "").slice(0, 30));
+      ta.dispatchEvent(new Event("input", { bubbles: true }));
+      ta.dispatchEvent(new Event("change", { bubbles: true }));
+      await sleep(400);
+    }
+    // 正文：页面上最大的 contenteditable（等待 SPA 渲染）
+    let body = null;
+    for (let i = 0; i < 20 && !body; i++) {
+      const eds = Array.from(document.querySelectorAll("[contenteditable='true']")).filter((e) => {
+        const r = e.getBoundingClientRect();
+        return r.width > 200 && r.height > 60;
+      });
+      body =
+        eds.sort((a, b) => {
+          const ra = a.getBoundingClientRect();
+          const rb = b.getBoundingClientRect();
+          return rb.width * rb.height - ra.width * ra.height;
+        })[0] || null;
+      if (!body) await sleep(500);
+    }
+    if (!body) return { ok: false, message: "主世界：未找到正文编辑器" };
+    // 简易 md → 纯文本（不依赖外部工具）
+    const plain = String(p.markdown || "")
+      .replace(/```[\s\S]*?```/g, (m) => m.replace(/```\w*\n?/g, ""))
+      .replace(/^#+\s+/gm, "")
+      .replace(/\[([^\]]*)\]\(([^)]*)\)/g, "$1")
+      .replace(/^>\s?/gm, "")
+      .replace(/[*_`]/g, "")
+      .trim();
+    const okLen = Math.min(50, Math.max(20, Math.floor(plain.length / 8)));
+    const len = () => (body.textContent || "").trim().length;
+    const caret = () => {
+      body.focus();
+      const sel = window.getSelection();
+      const range = document.createRange();
+      range.selectNodeContents(body);
+      range.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(range);
+    };
+    const dt = new DataTransfer();
+    dt.setData("text/html", String(p.html || ""));
+    dt.setData("text/plain", plain);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      caret();
+      body.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: dt }));
+      await sleep(1500);
+      if (len() >= okLen) return { ok: true, method: "mw-paste", message: "主世界填充成功（粘贴）" };
+      caret();
+      document.execCommand("insertHTML", false, String(p.html || plain));
+      await sleep(800);
+      if (len() >= okLen) return { ok: true, method: "mw-insertHTML", message: "主世界填充成功（insertHTML）" };
+      caret();
+      document.execCommand("insertText", false, plain);
+      await sleep(800);
+      if (len() >= okLen) return { ok: true, method: "mw-insertText", message: "主世界填充成功（insertText）" };
+      await sleep(1000);
+    }
+    return { ok: false, message: `主世界：填充失败（正文仅 ${len()} 字，标题${ta && ta.value ? "已写入" : "未写入"}）` };
+  } catch (e) {
+    return { ok: false, message: "主世界填充异常：" + e.message };
+  }
+}
+
+async function mwFillBaijiahao(p) {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  try {
+    let title = null;
+    let body = null;
+    for (let i = 0; i < 20 && !(title && body); i++) {
+      const eds = Array.from(document.querySelectorAll("[contenteditable='true']")).filter((e) => {
+        const r = e.getBoundingClientRect();
+        if (r.width <= 200 || r.height <= 40) return false;
+        const panel = e.closest("[class*='assistant'], [class*='helper'], [class*='panel']");
+        return !/assistant|助手|ai-creator/i.test(String(e.className) + " " + ((panel && panel.className) || ""));
+      });
+      if (eds.length) {
+        const ph = (e) => e.getAttribute("data-placeholder") || e.getAttribute("placeholder") || "";
+        title = eds.find((e) => ph(e).includes("标题")) || eds[0];
+        const tr = title.getBoundingClientRect();
+        body =
+          eds
+            .filter((e) => e !== title && e.getBoundingClientRect().top >= tr.top + 20)
+            .sort((a, b) => {
+              const ra = a.getBoundingClientRect();
+              const rb = b.getBoundingClientRect();
+              return rb.width * rb.height - ra.width * ra.height;
+            })[0] || null;
+      }
+      if (!(title && body)) await sleep(500);
+    }
+    if (!title || !body) return { ok: false, message: "主世界：未找到标题/正文编辑框" };
+    const caret = (el) => {
+      el.focus();
+      const sel = window.getSelection();
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      range.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(range);
+    };
+    // 标题：全选替换
+    caret(title);
+    document.execCommand("insertText", false, String(p.title || "").slice(0, 40));
+    await sleep(300);
+    // 正文：导语 + 清理开头代码碎片（textContent 无换行符，不能按行匹配）
+    const plain = String(p.markdown || "")
+      .replace(/```[\s\S]*?```/g, (m) => m.replace(/```\w*\n?/g, ""))
+      .replace(/^#+\s+/gm, "")
+      .replace(/\[([^\]]*)\]\(([^)]*)\)/g, "$1")
+      .replace(/^>\s?/gm, "")
+      .replace(/[*_`]/g, "")
+      .trim();
+    const lead =
+      plain.slice(0, 200) +
+      (plain.length > 200 ? "……\n\n📄 完整内容已整理成图片，往下看 👇" : "");
+    caret(body);
+    document.execCommand("insertText", false, lead);
+    await sleep(600);
+    // 清理正文开头的孤立代码符号（如 "}}"）
+    const m = (body.textContent || "").match(/^[\s{}[\];<>]{1,20}/);
+    if (m && /[{}[\];]/.test(m[0])) {
+      const next = (body.textContent || "").charAt(m[0].length);
+      if (next && !/[\s{}[\];<>]/.test(next)) {
+        caret(body);
+        const sel = window.getSelection();
+        const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+        let remain = m[0].length, endNode = null, endOffset = 0, node;
+        while ((node = walker.nextNode()) && remain > 0) {
+          const v = node.nodeValue || "";
+          if (v.length <= remain) { remain -= v.length; endNode = node; endOffset = v.length; }
+          else { endNode = node; endOffset = remain; remain = 0; }
+        }
+        if (endNode) {
+          const range = document.createRange();
+          range.setStart(body, 0);
+          range.setEnd(endNode, endOffset);
+          sel.removeAllRanges();
+          sel.addRange(range);
+          document.execCommand("delete", false, null);
+        }
+      }
+    }
+    const titleLen = (title.textContent || "").trim().length;
+    const bodyLen = (body.textContent || "").trim().length;
+    return {
+      ok: bodyLen > 50,
+      method: bodyLen > 50 ? "mw-bjh" : null,
+      message: `主世界填充：标题 ${titleLen} 字，正文 ${bodyLen} 字${titleLen > 45 ? "（标题疑似被污染，请手动检查）" : ""}`,
+    };
+  } catch (e) {
+    return { ok: false, message: "主世界填充异常：" + e.message };
+  }
+}
+
+const MW_FILLERS = { toutiao: mwFillToutiao, baijiahao: mwFillBaijiahao };
+
+// 在主世界执行填充函数（序列化函数体 → Runtime.evaluate）
+async function fillInMainWorld(tabId, fillFn, payload) {
+  const target = { tabId };
+  try {
+    await chrome.debugger.attach(target, "1.3");
+    const expr =
+      `(${fillFn.toString()})(JSON.parse(${JSON.stringify(JSON.stringify(payload))}))`;
+    const res = await chrome.debugger.sendCommand(target, "Runtime.evaluate", {
+      expression: expr,
+      returnByValue: true,
+      awaitPromise: true,
+    });
+    if (res && res.result) return res.result.value;
+    return null;
+  } catch (e) {
+    return { ok: false, message: "主世界执行失败：" + e.message };
+  } finally {
+    try { await chrome.debugger.detach(target); } catch (e) {}
+  }
+}
+
 // 等待出现一个新页签（微博头条文章会开新页签）
 function waitForNewTab(pred, timeoutMs) {
   return new Promise((resolve) => {
@@ -181,7 +373,16 @@ async function publishToPlatform(platformId, payload) {
     await waitForTab(tab.id, 30000);
     await new Promise((r) => setTimeout(r, 3000)); // SPA 渲染余量
     await injectAdapter(tab.id);
-    return (await runFillOn(tab.id, platformId, payload)) || { ok: false, message: "适配器无返回" };
+    let r = await runFillOn(tab.id, platformId, payload);
+    // 兜底：ISOLATED world 填充失败时，用 chrome.debugger 在主世界重试
+    if ((!r || !r.ok || r.method === "clipboard") && MW_FILLERS[platformId]) {
+      chrome.runtime
+        .sendMessage({ type: "progress", stage: "fill", message: "常规填充未生效，自动改用主世界填充..." })
+        .catch(() => {});
+      const mw = await fillInMainWorld(tab.id, MW_FILLERS[platformId], payload);
+      if (mw) return mw;
+    }
+    return r || { ok: false, message: "适配器无返回" };
   } catch (e) {
     return { ok: false, message: "注入失败（可能未登录或页面禁止脚本注入）：" + e.message };
   }
