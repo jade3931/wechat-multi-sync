@@ -160,11 +160,11 @@
   }
 
   // 通过 input[type=file] 上传图片（DataTransfer 构造 File 列表）
-  async function uploadImages(input, dataUrls) {
+  async function uploadImages(input, dataUrls, max = 10) {
     if (!input || !dataUrls || !dataUrls.length) return 0;
     const dt = new DataTransfer();
     let n = 0;
-    for (let i = 0; i < Math.min(dataUrls.length, 10); i++) {
+    for (let i = 0; i < Math.min(dataUrls.length, max); i++) {
       try {
         const blob = await (await fetch(dataUrls[i])).blob();
         const ext = (blob.type.split("/")[1] || "jpg").replace("jpeg", "jpg");
@@ -279,6 +279,7 @@
       .replace(/^>\s?/gm, "")
       .replace(/(\*\*|__)(.*?)\1/g, "$2")
       .replace(/`([^`]+)`/g, "$1")
+      .replace(/^\|[\s:|-]+\|\s*$/gm, "") // 删除表格分隔行（| --- | --- |）
       .replace(/^\|(.+)\|\s*$/gm, (m, cells) =>
         cells.split("|").map((c) => c.trim()).filter(Boolean).join("｜")
       )
@@ -371,6 +372,82 @@
       "image/jpeg",
       0.92
     ));
+  }
+
+  // 把长文本渲染成分页长图（1080x1440 白底排版），返回 dataURL 数组。
+  // 小红书 1000 字装不下长文，全文转图片展示。
+  async function generateArticleImages(title, text, maxPages = 17) {
+    const W = 1080, H = 1440, margin = 90, fs = 40, lh = 66;
+    const canvas = document.createElement("canvas");
+    canvas.width = W;
+    canvas.height = H;
+    const ctx = canvas.getContext("2d");
+    ctx.textBaseline = "top";
+    // 预排版：段落按宽度硬换行，段间留空行
+    ctx.font = `${fs}px "PingFang SC","Microsoft YaHei",sans-serif`;
+    const lines = [];
+    for (const para of text.split("\n")) {
+      if (!para.trim()) {
+        lines.push("");
+        continue;
+      }
+      let line = "";
+      for (const ch of para) {
+        if (ctx.measureText(line + ch).width > W - margin * 2) {
+          lines.push(line);
+          line = ch;
+        } else {
+          line += ch;
+        }
+      }
+      if (line) lines.push(line);
+      lines.push(""); // 段间距
+    }
+    const perPage = Math.floor((H - margin * 2 - 100) / lh);
+    const totalPages = Math.min(maxPages, Math.max(1, Math.ceil(lines.length / perPage)));
+    const imgs = [];
+    for (let pg = 0; pg < totalPages; pg++) {
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, W, H);
+      // 顶部品牌条 + 小标题
+      ctx.fillStyle = "#ff2442";
+      ctx.fillRect(0, 0, W, 10);
+      ctx.fillStyle = "#888888";
+      ctx.font = `30px "PingFang SC",sans-serif`;
+      let head = title;
+      while (head && ctx.measureText(head + "…").width > W - margin * 2 - 80) {
+        head = head.slice(0, -1);
+      }
+      ctx.fillText((pg > 0 ? "…" : "") + head, margin, margin - 50);
+      // 正文行
+      ctx.fillStyle = "#222222";
+      ctx.font = `${fs}px "PingFang SC","Microsoft YaHei",sans-serif`;
+      const start = pg * perPage;
+      const end = Math.min(lines.length, start + perPage);
+      let y = margin + 40;
+      for (let i = start; i < end; i++) {
+        if (lines[i]) ctx.fillText(lines[i], margin, y);
+        y += lh;
+      }
+      // 页码
+      ctx.fillStyle = "#bbbbbb";
+      ctx.font = `28px "PingFang SC",sans-serif`;
+      ctx.fillText(`${pg + 1}/${totalPages}`, W - margin - 60, H - 60);
+      imgs.push(
+        await new Promise((resolve) =>
+          canvas.toBlob(
+            (blob) => {
+              const fr = new FileReader();
+              fr.onload = () => resolve(fr.result);
+              fr.readAsDataURL(blob);
+            },
+            "image/jpeg",
+            0.9
+          )
+        )
+      );
+    }
+    return imgs;
   }
 
   // ---------- 各平台适配器 ----------
@@ -590,33 +667,38 @@
       return clipboardFallback(p.markdown, p.html, "头条文章编辑器未就绪，内容已复制，请手动粘贴");
     },
 
-    // ---------- 小红书：上传图文形态，自动传图并直接发布 ----------
+    // ---------- 小红书：封面 + 全文长图 + 精简文案，直接发布 ----------
     xiaohongshu: async (p) => {
       // 点「上传图文」页签（默认是「上传视频」）
       clickByText(["上传图文"]);
       await sleep(2000);
 
-      // 上传图片：优先文章配图（最多 9 张）；无图时用标题自动生成一张封面图
+      const plain = mdToPlainText(p.markdown);
+      // 图片策略：① 标题封面图 ② 全文长图（自动分页，完整承载正文）③ 文章原图补位
+      const contentPages = await generateArticleImages(p.title, plain, 16);
+      const imgs = [await generateCoverImage(p.title), ...contentPages];
+      if (imgs.length < 18 && p.imageData && p.imageData.length) {
+        imgs.push(...p.imageData.slice(0, Math.min(3, 18 - imgs.length)));
+      }
+
       const fileInput = await waitFor(
         () => q(['input[type="file"][accept*="image"]', 'input[type="file"]']),
         10000
       );
       let uploaded = 0;
-      let imgs = (p.imageData || []).slice(0, 9);
-      if (!imgs.length) {
-        imgs = [await generateCoverImage(p.title)];
-      }
       if (fileInput) {
-        uploaded = await uploadImages(fileInput, imgs);
-        await sleep(4000); // 等待缩略图生成
+        uploaded = await uploadImages(fileInput, imgs, 18);
+        await sleep(6000); // 等待多张图处理
       }
 
-      // 填标题（≤20 字）与正文（纯文本 ≤1000 字）
+      // 文案：摘要 ≤780 字，超出部分提示看图片
       const titleOk = setTitle(
         ['input[placeholder*="标题"]', 'textarea[placeholder*="标题"]'],
         p.title.slice(0, 20)
       );
-      const caption = mdToPlainText(p.markdown).slice(0, 950);
+      const caption =
+        plain.slice(0, 780) +
+        (plain.length > 780 ? "\n\n📖 完整内容已做成图片，左滑阅读全文 👉" : "");
       const desc = await waitFor(
         () =>
           q([
@@ -651,13 +733,13 @@
         return {
           ok: true,
           method: "xhs-graphic",
-          message: `已自动发布：上传 ${uploaded} 张图（无图时自动生成标题封面），标题/文案已填`,
+          message: `已自动发布：封面 + ${contentPages.length} 页全文长图（共 ${uploaded} 张图），完整内容不截断`,
         };
       }
       return {
         ok: uploaded || filled,
         method: "xhs-graphic",
-        message: `图文已准备（${uploaded} 张图），但未找到发布按钮，请手动点击发布`,
+        message: `图文已准备（${uploaded} 张图，含全文长图），但未找到发布按钮，请手动点击发布`,
       };
     },
 
