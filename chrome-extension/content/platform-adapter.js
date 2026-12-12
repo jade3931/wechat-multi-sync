@@ -696,9 +696,9 @@
         10000
       );
       if (editor) {
-        // 粘贴净化后的富文本 HTML（解开 section/div 嵌套、删空块空列表项，
-        // 避免知乎 Draft.js 解析出空圆点和大片空白；表格已转文本）
-        const m = await fillRichEditor(editor, sanitizeRichHtml(p.html), p.markdown);
+        // 粘贴净化后的富文本 HTML；纯文本兜底用净化文本（不用 Markdown 源码，
+        // 防止编辑器优先取 text/plain 时把 ##、> 等符号原样显示）
+        const m = await fillRichEditor(editor, sanitizeRichHtml(p.html), mdToPlainText(p.markdown));
         if (m) {
           return { ok: titleOk, method: m, message: titleOk ? "富文本已填充（知乎不支持表格，已转为文本）" : "正文已填，标题需手动填写" };
         }
@@ -731,7 +731,7 @@
             ['textarea[placeholder*="标题"]', 'input[placeholder*="标题"]'],
             p.title
           ) || setTitle(['[contenteditable="true"][data-placeholder*="标题"]'], p.title);
-        const m = await fillRichEditor(editor, sanitizeRichHtml(p.html), p.markdown);
+        const m = await fillRichEditor(editor, sanitizeRichHtml(p.html), mdToPlainText(p.markdown));
         if (m) {
           return { ok: true, method: m, message: "富文本已填充（请确认封面与图片上传情况）" };
         }
@@ -763,7 +763,14 @@
           ['input[placeholder*="标题"]', "#title", 'textarea[placeholder*="标题"]'],
           p.title
         );
-        const m = await fillRichEditor(editor, sanitizeRichHtml(p.html), p.markdown);
+        // 百家号编辑器取粘贴事件时优先读 text/plain（实测双格式会拿到
+        // Markdown 源码且换行被压成空格），所以只贴 HTML
+        const m = await fillRichEditor(
+          editor,
+          sanitizeRichHtml(p.html),
+          mdToPlainText(p.markdown),
+          true
+        );
         if (m) {
           return { ok: true, method: m, message: "富文本已填充（百家号审核严格，发布前检查导流内容）" };
         }
@@ -801,7 +808,7 @@
         12000
       );
       if (editor) {
-        const m = await fillRichEditor(editor, sanitizeRichHtml(p.html), p.markdown);
+        const m = await fillRichEditor(editor, sanitizeRichHtml(p.html), mdToPlainText(p.markdown));
         if (m) {
           return { ok: true, method: m, message: titleOk ? "头条文章已填充（请检查封面图）" : "正文已填，标题需手动填写" };
         }
