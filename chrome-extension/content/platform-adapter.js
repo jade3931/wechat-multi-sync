@@ -130,32 +130,55 @@
   }
 
   // 代码/Markdown 编辑器（CodeMirror 6 等）的可靠填充：
-  // 粘贴 → 校验内容确实写入了 → 没写入则改用 execCommand insertText → 仍失败返回 null
-  async function fillCodeEditor(el, text) {
-    const filled = () => (el.value !== undefined && el.tagName === "TEXTAREA"
-      ? (el.value || "").length
-      : (el.textContent || "").length);
+  // 粘贴 → 校验内容确实写入且「持久」（部分编辑器初始化后会重挂载清空内容）→
+  // 失败则清空重试 → execCommand 兜底。sels 用于编辑器重挂载后重新定位。
+  async function fillCodeEditor(el, text, sels) {
     const okLen = Math.min(50, Math.max(20, Math.floor(text.length / 4)));
-
-    // 方式 1：合成 paste 事件（先点击聚焦，CM6 需要焦点才响应）
-    if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") {
-      setNativeValue(el, text);
-      return "value";
+    const len = (e) =>
+      e.tagName === "TEXTAREA" || e.tagName === "INPUT"
+        ? (e.value || "").length
+        : (e.textContent || "").length;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      // 编辑器可能重挂载（如掘金创建草稿后 URL 跳转），重新定位
+      if (sels) {
+        const again = qVisible(sels) || q(sels);
+        if (again) el = again;
+      }
+      if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") {
+        setNativeValue(el, text);
+        return "value";
+      }
+      // 清掉上次残留，避免重复粘贴
+      if (len(el) > 0) {
+        try {
+          el.focus();
+          document.execCommand("selectAll", false, null);
+          document.execCommand("delete", false, null);
+        } catch (e) {}
+        await sleep(300);
+      }
+      // 方式 1：合成 paste 事件（先点击聚焦，CM6 需要焦点才响应）
+      try { el.click(); } catch (e) {}
+      el.focus();
+      pasteData(el, null, text);
+      await sleep(1800);
+      if (len(el) >= okLen) {
+        await sleep(2500); // 再等一会，确认内容没被编辑器重挂载清空
+        if (len(el) >= okLen) return "paste";
+      }
+      // 方式 2：execCommand insertText（CM6 对 beforeinput 的兼容路径）
+      el.focus();
+      try {
+        document.execCommand("selectAll", false, null);
+        document.execCommand("insertText", false, text);
+      } catch (e) {}
+      await sleep(1200);
+      if (len(el) >= okLen) {
+        await sleep(2500);
+        if (len(el) >= okLen) return "execcommand";
+      }
+      await sleep(2000); // 等待编辑器初始化完成后重试
     }
-    try { el.click(); } catch (e) {}
-    el.focus();
-    pasteData(el, null, text);
-    await sleep(1500);
-    if (filled() >= okLen) return "paste";
-
-    // 方式 2：execCommand insertText（CM6 对 beforeinput 的兼容路径）
-    el.focus();
-    try {
-      document.execCommand("selectAll", false, null);
-      document.execCommand("insertText", false, text);
-    } catch (e) {}
-    await sleep(800);
-    if (filled() >= okLen) return "execcommand";
     return null;
   }
 
@@ -552,7 +575,16 @@
         10000
       );
       if (editor) {
-        const m = await fillCodeEditor(editor, p.markdown);
+        const m = await fillCodeEditor(
+          editor,
+          p.markdown,
+          [
+            ".editor__inner[contenteditable='true']",
+            ".cm-content[contenteditable='true']",
+            ".CodeMirror textarea",
+            ".editor-content[contenteditable='true']",
+          ]
+        );
         if (m) {
           return { ok: titleOk, method: m, message: titleOk ? "Markdown 已填充（表格/代码块原生支持）" : "正文已填，标题需手动填写" };
         }
@@ -565,17 +597,21 @@
         ['textarea[placeholder*="标题"]', ".title-input textarea", 'input[placeholder*="标题"]'],
         p.title
       );
-      const editor = await waitFor(
+      const sels = [
+        ".cm-content[contenteditable='true']", // CodeMirror 6
+        ".CodeMirror textarea",
+        ".editor-content[contenteditable='true']",
+      ];
+      // 关键：等草稿创建完成（URL 从 /drafts/new 变为 /drafts/{id}）。
+      // 否则编辑器随后重挂载会把粘贴的内容清空（实测踩坑）
+      await waitFor(
         () =>
-          q([
-            ".cm-content[contenteditable='true']", // CodeMirror 6
-            ".CodeMirror textarea",
-            ".editor-content[contenteditable='true']",
-          ]),
-        10000
+          /juejin\.cn\/editor\/drafts\/(?!new\b)/.test(location.href) ? true : null,
+        12000
       );
+      const editor = await waitFor(() => qVisible(sels) || q(sels), 10000);
       if (editor) {
-        const m = await fillCodeEditor(editor, p.markdown);
+        const m = await fillCodeEditor(editor, p.markdown, sels);
         if (m) {
           return { ok: true, method: m, message: "已填充（发布前请选分类和标签）" };
         }
