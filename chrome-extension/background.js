@@ -55,10 +55,17 @@ async function localizeImages(payload, report) {
       return map[idx] !== undefined ? map[idx] : urls[idx] || m;
     });
 
+  // 有序 dataURL 数组（抖音/微博封面等需要以文件形式上传的场景）
+  const imageData = urls
+    .slice(0, MAX_IMAGES)
+    .map((url, i) => map[i] || null)
+    .filter(Boolean);
+
   return {
     ...payload,
     markdown: replacer(payload.markdown),
     html: replacer(payload.html),
+    imageData,
   };
 }
 
@@ -79,25 +86,82 @@ function waitForTab(tabId, timeoutMs) {
   });
 }
 
+async function injectAdapter(tabId) {
+  await chrome.scripting.executeScript({
+    target: { tabId },
+    files: ["content/platform-adapter.js"],
+    world: "ISOLATED",
+  });
+}
+
+async function runFillOn(tabId, platformId, payload, phase) {
+  const results = await chrome.scripting.executeScript({
+    target: { tabId },
+    func: (id, p, ph) => window.__wms_runFill(id, p, 3, ph),
+    args: [platformId, payload, phase || null],
+    world: "ISOLATED",
+  });
+  return results && results[0] && results[0].result;
+}
+
+// 等待出现一个新页签（微博头条文章会开新页签）
+function waitForNewTab(pred, timeoutMs) {
+  return new Promise((resolve) => {
+    const t0 = Date.now();
+    const timer = setInterval(async () => {
+      const tabs = await chrome.tabs.query({});
+      const hit = tabs.find(pred);
+      if (hit) {
+        clearInterval(timer);
+        resolve(hit);
+      } else if (Date.now() - t0 > (timeoutMs || 15000)) {
+        clearInterval(timer);
+        resolve(null);
+      }
+    }, 800);
+  });
+}
+
+// 微博两段式：phase1 在首页点「头条文章」（开新页签）→ phase2 在编辑器里填充
+async function publishWeibo(payload) {
+  const tab = await chrome.tabs.create({ url: "https://weibo.com", active: false });
+  await waitForTab(tab.id, 30000);
+  await new Promise((r) => setTimeout(r, 4000));
+  await injectAdapter(tab.id);
+  const r1 = await runFillOn(tab.id, "weibo", payload, 1);
+  if (r1 && r1.method === "clipboard") return r1; // 找不到入口，已降级
+
+  // 等待头条文章编辑器新页签（URL 一般含 ttarticle 或 article 编辑路径）
+  const newTab = await waitForNewTab(
+    (t) =>
+      t.id !== tab.id &&
+      t.url &&
+      /weibo\.com\/(ttarticle|p\/ttarticle|article)/.test(t.url),
+    15000
+  );
+  if (!newTab) {
+    return {
+      ok: true,
+      method: "clipboard",
+      message: "未检测到头条文章编辑器页签，内容已复制到剪贴板，请手动粘贴发布",
+    };
+  }
+  await waitForTab(newTab.id, 30000);
+  await new Promise((r) => setTimeout(r, 3000));
+  await injectAdapter(newTab.id);
+  return await runFillOn(newTab.id, "weibo", payload, 2);
+}
+
 async function publishToPlatform(platformId, payload) {
   const platform = PLATFORMS[platformId];
   if (!platform) return { ok: false, message: "未知平台" };
+  if (platformId === "weibo") return publishWeibo(payload);
   const tab = await chrome.tabs.create({ url: platform.editorUrl, active: false });
   try {
     await waitForTab(tab.id, 30000);
-    await new Promise((r) => setTimeout(r, 2500)); // SPA 渲染余量
-    await chrome.scripting.executeScript({
-      target: { tabId: tab.id },
-      files: ["content/platform-adapter.js"],
-    });
-    const results = await chrome.scripting.executeScript({
-      target: { tabId: tab.id },
-      func: (id, p) => window.__wms_runFill(id, p, 6),
-      args: [platformId, payload],
-      world: "ISOLATED",
-    });
-    const r = results && results[0] && results[0].result;
-    return r || { ok: false, message: "适配器无返回" };
+    await new Promise((r) => setTimeout(r, 3000)); // SPA 渲染余量
+    await injectAdapter(tab.id);
+    return (await runFillOn(tab.id, platformId, payload)) || { ok: false, message: "适配器无返回" };
   } catch (e) {
     return { ok: false, message: "注入失败（可能未登录或页面禁止脚本注入）：" + e.message };
   }
