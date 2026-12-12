@@ -839,19 +839,19 @@
     return picked.join(" ");
   }
 
-  // 抖音文案：标题 + 精简摘要 + 引导语 + 5 个话题标签。
-  // 抖音描述上限 1000 字，实测超限会被截断——总长控制在 950 以内留余量
+  // 抖音文案：与小红书保持一致——短摘要 + 引导语 + 5 个话题，总长 ≤620。
+  // （此前按 950 预算仍出现 1000/1000 超限：抖音对 emoji 等字符的计数与
+  // JS string.length 不一致，索性采用与小红书相同的 620 字标准，留足余量）
   function buildDouyinCaption(title, plain) {
     const tags = pickHashtags(title, plain);
     const guide = "\n\n🎬 完整内容做成了视频/图片，看完记得点赞收藏 👍";
-    // 摘要长度动态计算，保证总长 ≤950
     const fixed = title.slice(0, 20) + "\n" + guide + "\n" + tags;
-    let summary = plain.slice(0, Math.max(120, 950 - fixed.length - 4));
+    let summary = plain.slice(0, Math.max(120, 620 - fixed.length));
     if (plain.length > summary.length) summary = summary.replace(/[，。、；！？\s]+$/, "") + "……";
-    summary = summary.replace(/·\s*/g, "").replace(/：\s*/g, "：");
+    summary = summary.replace(/·\s*/g, "").replace(/：\s*/g, "：").trim();
 
     const caption = title.slice(0, 20) + "\n" + summary + guide + "\n" + tags;
-    return caption.length > 1000 ? caption.slice(0, 995) + "…" : caption;
+    return caption.length > 620 ? caption.slice(0, 615) + "…" : caption;
   }
 
   // 小红书文案：短摘要（用户反馈 785 字太长 → 控制在 400 字内）+ 引导语 + 5 个话题
