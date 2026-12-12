@@ -810,7 +810,47 @@
       if (editor) {
         const m = await fillRichEditor(editor, sanitizeRichHtml(p.html), mdToPlainText(p.markdown));
         if (m) {
-          return { ok: true, method: m, message: titleOk ? "头条文章已填充（请检查封面图）" : "正文已填，标题需手动填写" };
+          // 封面：用文章首图自动填「设置封面图」
+          let coverOk = false;
+          try {
+            const coverInput = q(['input[type="file"][accept*="image"]']);
+            if (coverInput && p.imageData && p.imageData.length) {
+              coverOk = (await uploadImages(coverInput, [p.imageData[0]], 1)) > 0;
+            }
+          } catch (e) { /* 封面选填，失败忽略 */ }
+          // 发布按钮在页面最底部（封面/导语/阅读权限下方）：滚动 + 自动点击
+          window.scrollTo(0, document.body.scrollHeight);
+          await sleep(1500);
+          let clickedPublish = false;
+          const btns = Array.from(document.querySelectorAll("button, a, [role=button]"));
+          const pub = btns.find(
+            (e) => e.textContent.trim() === "发布" && e.offsetParent !== null
+          );
+          if (pub) {
+            try {
+              pub.click();
+              clickedPublish = true;
+            } catch (e) {}
+            await sleep(2000);
+            // 发布确认弹窗：点「发布/确认/确定」
+            const confirm = Array.from(
+              document.querySelectorAll("button, a, [role=button]")
+            ).find(
+              (e) =>
+                ["发布", "确认", "确定"].includes(e.textContent.trim()) &&
+                e.offsetParent !== null
+            );
+            if (confirm) {
+              try { confirm.click(); } catch (e) {}
+            }
+          }
+          return {
+            ok: true,
+            method: m,
+            message: clickedPublish
+              ? `已自动填充并点击发布${coverOk ? "（封面已传文章首图）" : "（封面请手动补，选填）"}`
+              : "已自动填充并滚动到页面底部：发布按钮在「阅读权限」下方，请手动点击「发布」",
+          };
         }
         return clipboardFallback(p.markdown, p.html, "头条文章编辑器填充失败，内容已复制，请手动粘贴");
       }
