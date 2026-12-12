@@ -170,13 +170,15 @@
   async function fillRichEditor(el, html, plain, htmlOnly) {
     const okLen = Math.min(50, Math.max(20, Math.floor((plain || "").length / 8)));
     const len = () => (el.textContent || "").trim().length;
+    // 兜底平文本一律净化：绝不允许 Markdown 源码（##、>）被塞进富文本编辑器
+    const safePlain = mdToPlainText(plain || "");
     const steps = [];
     for (let i = 0; i < 2; i++) {
       try { el.click(); } catch (e) {}
       el.focus();
       placeCaret(el);
       if (htmlOnly) pasteData(el, html, null);
-      else pasteData(el, html, plain);
+      else pasteData(el, html, safePlain);
       await sleep(1800);
       steps.push(`paste${i}:${len()}`);
       if (len() >= okLen) return "paste-html";
@@ -194,7 +196,7 @@
     el.focus();
     placeCaret(el);
     try {
-      document.execCommand("insertText", false, plain || html.replace(/<[^>]+>/g, " "));
+      document.execCommand("insertText", false, safePlain || html.replace(/<[^>]+>/g, " "));
     } catch (e) {}
     await sleep(800);
     steps.push(`iText:${len()}`);
@@ -436,6 +438,49 @@
     if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") setNativeValue(el, title);
     else pasteData(el, null, title);
     return true;
+  }
+
+  // 智能标题定位：候选选择器失败时，按特征反查标题框——
+  // 简书等平台新建文章的默认标题是当天日期（YYYY-MM-DD 或 YYYY年M月D日），
+  // 值匹配日期模式的可见输入框即为标题框
+  function setTitleSmart(candidates, title) {
+    if (setTitle(candidates, title)) return true;
+    const dateRe = /^\s*\d{4}[-/年]\s*\d{1,2}[-/月]\s*\d{1,2}\s*日?\s*$/;
+    const fields = Array.from(document.querySelectorAll("input, textarea, [contenteditable='true']"));
+    // 1) 默认值为日期的输入框
+    const byDate = fields.find((e) => {
+      const v = e.value !== undefined ? e.value : e.textContent || "";
+      if (!dateRe.test(v)) return false;
+      const r = e.getBoundingClientRect();
+      return r.width > 100 && r.height > 20;
+    });
+    if (byDate) {
+      if (byDate.tagName === "TEXTAREA" || byDate.tagName === "INPUT") setNativeValue(byDate, title);
+      else {
+        byDate.focus();
+        try {
+          document.execCommand("selectAll", false, null);
+          document.execCommand("insertText", false, title);
+        } catch (e) {}
+      }
+      return true;
+    }
+    // 2) placeholder 含「标题」的任意元素（含 contenteditable）
+    const byPh = fields.find((e) => {
+      const ph = (e.getAttribute && (e.getAttribute("placeholder") || e.getAttribute("data-placeholder") || e.getAttribute("data-placeholder2"))) || "";
+      if (!ph.includes("标题")) return false;
+      const r = e.getBoundingClientRect();
+      return r.width > 100 && r.height > 20;
+    });
+    if (byPh) {
+      if (byPh.tagName === "TEXTAREA" || byPh.tagName === "INPUT") setNativeValue(byPh, title);
+      else {
+        byPh.focus();
+        pasteData(byPh, null, title);
+      }
+      return true;
+    }
+    return false;
   }
 
   // 生成标题封面图（1080x1440 竖版，渐变底 + 标题文字），返回 dataURL
@@ -748,16 +793,26 @@
         if (!m) {
           return clipboardFallback(p.markdown, p.html, "简书编辑器填充失败，内容已复制，请手动粘贴");
         }
-        const titleOk = setTitle(
-          ['textarea[placeholder*="标题"]', 'input[placeholder*="标题"]', "#note-title"],
+        // 标题：候选选择器 → 日期默认标题反查 → placeholder 反查
+        const titleOk = setTitleSmart(
+          [
+            'textarea[placeholder*="标题"]',
+            'input[placeholder*="标题"]',
+            "#note-title",
+            ".title input",
+            ".title textarea",
+            "input.note-title",
+          ],
           p.title
         );
         return {
           ok: true,
           method: m,
           message: titleOk
-            ? `已自动填充（${isMdMode ? "Markdown 模式" : "富文本模式，格式自动渲染"}）`
-            : `正文已填（${isMdMode ? "Markdown 模式" : "富文本模式"}），标题需手动填写`,
+            ? isMdMode
+              ? "标题已替换，Markdown 源码已填（Markdown 模式下编辑器显示 #、> 符号是正常的，发布后会自动渲染为标题/引用格式）"
+              : "标题已替换，富文本已填（格式自动渲染）"
+            : `正文已填（${isMdMode ? "Markdown 模式，发布时自动渲染" : "富文本模式"}），标题未找到输入框，请手动把「${new Date().toISOString().slice(0, 10)}」改为文章标题`,
         };
       }
       return clipboardFallback(p.markdown, p.html, "未能打开简书编辑器，内容已复制，请手动新建文章后粘贴");
