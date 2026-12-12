@@ -737,11 +737,30 @@
     return body || null;
   }
 
-  // 百家号：上传图片（编辑器插图入口 + 封面入口都试）
+  // 关闭百家号的报错弹窗（如「视频格式不正确」），避免遮挡后续操作
+  function dismissBjhErrorDialog() {
+    try {
+      if (!(document.body.textContent || "").includes("格式不正确")) return;
+      const btn = Array.from(document.querySelectorAll("button, div, span, a")).find(
+        (e) =>
+          e.children.length === 0 &&
+          ["确认", "确定", "我知道了", "×", "✕"].includes((e.textContent || "").trim()) &&
+          e.getBoundingClientRect().width > 0
+      );
+      if (btn) realClick(btn);
+    } catch (e) { /* 无弹窗则忽略 */ }
+  }
+
+  // 百家号：上传图片（编辑器插图入口 + 封面入口都试）。
+  // 关键：只认 accept 含 image 的 file input——百家号编辑器有视频上传的
+  // 通用 input[type=file]，把图片塞进去会弹「视频格式不正确」错误
   async function bjhUploadImages(p, imgs) {
-    // 入口 1：DOM 里的隐藏 file input
+    // 入口 1：accept 含 image 的隐藏 file input（绝不使用无 accept 过滤的通用 input）
     let fileInput = await waitFor(
-      () => q(['input[type="file"][accept*="image"]', 'input[type="file"]']),
+      () =>
+        Array.from(document.querySelectorAll('input[type="file"]')).find((el) =>
+          (el.getAttribute("accept") || "").toLowerCase().includes("image")
+        ) || null,
       4000
     );
     // 入口 2：点工具栏图片图标（无文字的 svg 图标按钮，按 title/aria-label/类名找）
@@ -754,14 +773,25 @@
       });
       if (icon) {
         realClick(icon);
-        fileInput = await waitFor(() => q('input[type="file"][accept*="image"]'), 4000);
+        fileInput = await waitFor(
+          () =>
+            Array.from(document.querySelectorAll('input[type="file"]')).find((el) =>
+              (el.getAttribute("accept") || "").toLowerCase().includes("image")
+            ) || null,
+          4000
+        );
       }
     }
     let uploaded = 0;
     if (fileInput) {
       uploaded = await uploadImages(fileInput, imgs, 18);
       await sleep(4000);
-      if (uploaded > 0) return uploaded;
+      // 误传失败（如弹「格式不正确」）就关弹窗，不计入成功
+      if (uploaded > 0 && !(document.body.textContent || "").includes("格式不正确")) {
+        return uploaded;
+      }
+      dismissBjhErrorDialog();
+      uploaded = 0;
     }
     // 入口 3：封面区「选择封面」（至少保证封面是设计好的标题图）
     try {
@@ -769,7 +799,13 @@
         .find((e) => e.children.length === 0 && (e.textContent || "").trim() === "选择封面");
       if (coverBtn) {
         realClick(coverBtn.closest("div, label, button") || coverBtn);
-        const coverInput = await waitFor(() => q('input[type="file"][accept*="image"]'), 4000);
+        const coverInput = await waitFor(
+          () =>
+            Array.from(document.querySelectorAll('input[type="file"]')).find((el) =>
+              (el.getAttribute("accept") || "").toLowerCase().includes("image")
+            ) || null,
+          4000
+        );
         if (coverInput) {
           uploaded = await uploadImages(coverInput, [imgs[0]], 1);
           await sleep(2000);
@@ -958,6 +994,7 @@
 
     baijiahao: async (p) => {
       // 百家号已直连图文编辑器 URL；若落到管理页则点「发布作品→发布图文」兜底
+      dismissBjhErrorDialog(); // 先关掉可能的报错弹窗（如上一轮误传视频弹出的）
       let editor = await waitFor(() => findBodyEditor("正文", "标题"), 6000);
       if (!editor) {
         clickByText(["发布作品"]);
