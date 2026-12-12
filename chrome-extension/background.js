@@ -117,16 +117,30 @@ async function runFillOn(tabId, platformId, payload, phase) {
 async function mwFillToutiao(p) {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   try {
-    // 标题：textarea（React 受控），用原生 setter 赋值 + input 事件
+    // 标题：textarea（React 受控），先原生 setter 赋值；头条标题框实测对
+    // value 赋值不响应，再退回「聚焦 + 全选 + insertText 模拟真实输入」
+    let titleFilled = false;
     const ta =
       document.querySelector('textarea[placeholder*="文章标题"]') ||
       document.querySelector('textarea[placeholder*="标题"]');
     if (ta) {
+      const want = String(p.title || "").slice(0, 30);
       const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set;
-      setter.call(ta, String(p.title || "").slice(0, 30));
+      setter.call(ta, want);
       ta.dispatchEvent(new Event("input", { bubbles: true }));
       ta.dispatchEvent(new Event("change", { bubbles: true }));
-      await sleep(400);
+      await sleep(300);
+      if ((ta.value || "").trim().length < 2) {
+        ta.focus();
+        try {
+          ta.select();
+          document.execCommand("selectAll", false, null);
+          document.execCommand("insertText", false, want);
+        } catch (e) {}
+        ta.dispatchEvent(new Event("input", { bubbles: true }));
+        await sleep(300);
+      }
+      titleFilled = (ta.value || "").trim().length >= 2;
     }
     // 正文：页面上最大的 contenteditable（等待 SPA 渲染）
     let body = null;
@@ -181,7 +195,10 @@ async function mwFillToutiao(p) {
       if (len() >= okLen) return { ok: true, method: "mw-insertText", message: "主世界填充成功（insertText）" };
       await sleep(1000);
     }
-    return { ok: false, message: `主世界：填充失败（正文仅 ${len()} 字，标题${ta && ta.value ? "已写入" : "未写入"}）` };
+    return {
+      ok: false,
+      message: `主世界：填充失败（正文仅 ${len()} 字，标题${titleFilled ? "已写入" : "未写入，需手动填写"}）`,
+    };
   } catch (e) {
     return { ok: false, message: "主世界填充异常：" + e.message };
   }

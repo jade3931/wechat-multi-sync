@@ -1027,7 +1027,8 @@
         editor = await waitFor(() => findBodyEditor(null, null), 15000);
       }
       if (editor) {
-        // 标题：textarea，直接 setNativeValue（React 受控组件可触发 onChange）
+        // 标题：textarea，先试 React 原生 setter 赋值；头条标题框实测对
+        // value 赋值不响应，再退回「聚焦 + 全选 + insertText 模拟真实输入」
         let titleOk = false;
         const titleTa = q([
           'textarea[placeholder*="文章标题"]',
@@ -1038,6 +1039,16 @@
           await sleep(300);
           const t = (titleTa.value || "").trim();
           titleOk = t.length >= 2 && t.length <= 32;
+          if (!titleOk) {
+            try {
+              titleTa.focus();
+              titleTa.select();
+              document.execCommand("insertText", false, p.title.slice(0, 30));
+              await sleep(300);
+            } catch (e) {}
+            const t2 = (titleTa.value || "").trim();
+            titleOk = t2.length >= 2 && t2.length <= 32;
+          }
         }
         // 兜底：若标题是 contenteditable（页面改版），走 setTitleSmart
         if (!titleOk) {
@@ -1469,7 +1480,7 @@
 
   // ---------- 运行入口 ----------
   // 适配器版本号：附在每条结果消息里，用于确认页面运行的是哪一版代码
-  const ADAPTER_VERSION = "0.4.7";
+  const ADAPTER_VERSION = "0.4.8";
 
   async function runFill(platformId, payload, retries, phase) {
     retries = retries || 3;
