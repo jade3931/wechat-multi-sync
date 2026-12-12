@@ -58,8 +58,10 @@ wechat-multi-sync/
 │   ├── content/wechat-extractor.js   # 公众号正文提取
 │   ├── content/platform-adapter.js   # 9 平台编辑器适配器（含剪贴板降级）
 │   └── popup.html/css/js
-└── dist/wechat-multi-sync.zip  # 技能分发包
+└── dist/                       # 构建产物（不入库）：WorkBuddy 技能打包 zip
 ```
+
+> 技能 zip 可用 WorkBuddy 技能打包工具（或 `zip -r wechat-multi-sync.zip workbuddy-skill/`）生成后上传开发者平台。
 
 ## License
 
