@@ -34,9 +34,9 @@ const PLATFORMS = {
   },
   baijiahao: {
     name: "百家号",
-    editorUrl: "https://baijiahao.baidu.com/builder/rc/content?type=graphic",
+    editorUrl: "https://baijiahao.baidu.com/builder/rc/edit?type=news",
     mode: "richtext",
-    notes: "审核最严格，导流内容易拒审",
+    notes: "图文编辑器直连地址；审核最严格，导流内容易拒审",
   },
   weibo: {
     name: "微博",

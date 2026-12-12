@@ -36,6 +36,19 @@
     return null;
   }
 
+  // 带可见性/尺寸过滤的查找：排除隐藏元素和右侧助手面板等小容器，
+  // 避免把内容粘到错误的 contenteditable 上
+  function qVisible(candidates) {
+    for (const s of candidates) {
+      try {
+        for (const el of document.querySelectorAll(s)) {
+          if (el.offsetParent !== null && (el.clientWidth || 0) > 150) return el;
+        }
+      } catch (e) { /* ignore */ }
+    }
+    return null;
+  }
+
   // 精确文本匹配并点击（叶子节点优先，同时点父级容器提高 React 兼容性）
   function clickByText(texts) {
     const all = Array.from(document.querySelectorAll("a,button,span,div,li,p,[role=tab]"));
@@ -94,6 +107,58 @@
     return pasteData(el, html, plainFallback || html.replace(/<[^>]+>/g, " "));
   }
 
+  // 富文本编辑器（Draft.js / ProseMirror / Quill）的可靠填充：
+  // 粘贴 → 校验内容确实写入 → 重试 → execCommand insertHTML 兜底
+  async function fillRichEditor(el, html, plain) {
+    const okLen = Math.min(50, Math.max(20, Math.floor((plain || "").length / 8)));
+    const len = () => (el.textContent || "").trim().length;
+    for (let i = 0; i < 2; i++) {
+      try { el.click(); } catch (e) {}
+      el.focus();
+      pasteData(el, html, plain);
+      await sleep(1800);
+      if (len() >= okLen) return "paste-html";
+      await sleep(1200);
+    }
+    el.focus();
+    try {
+      document.execCommand("insertHTML", false, html);
+    } catch (e) {}
+    await sleep(800);
+    if (len() >= okLen) return "insertHTML";
+    return null;
+  }
+
+  // 代码/Markdown 编辑器（CodeMirror 6 等）的可靠填充：
+  // 粘贴 → 校验内容确实写入了 → 没写入则改用 execCommand insertText → 仍失败返回 null
+  async function fillCodeEditor(el, text) {
+    const filled = () => (el.value !== undefined && el.tagName === "TEXTAREA"
+      ? (el.value || "").length
+      : (el.textContent || "").length);
+    const okLen = Math.min(50, Math.max(20, Math.floor(text.length / 4)));
+
+    // 方式 1：合成 paste 事件（先点击聚焦，CM6 需要焦点才响应）
+    if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") {
+      setNativeValue(el, text);
+      return "value";
+    }
+    try { el.click(); } catch (e) {}
+    el.focus();
+    pasteData(el, null, text);
+    await sleep(1500);
+    if (filled() >= okLen) return "paste";
+
+    // 方式 2：execCommand insertText（CM6 对 beforeinput 的兼容路径）
+    el.focus();
+    try {
+      document.execCommand("selectAll", false, null);
+      document.execCommand("insertText", false, text);
+    } catch (e) {}
+    await sleep(800);
+    if (filled() >= okLen) return "execcommand";
+    return null;
+  }
+
   // 通过 input[type=file] 上传图片（DataTransfer 构造 File 列表）
   async function uploadImages(input, dataUrls) {
     if (!input || !dataUrls || !dataUrls.length) return 0;
@@ -130,6 +195,73 @@
           frag.appendChild(p);
         });
         t.replaceWith(frag);
+      });
+      return doc.body.innerHTML;
+    } catch (e) {
+      return html;
+    }
+  }
+
+  // 为富文本编辑器（Draft.js / ProseMirror / Quill）生成干净的 HTML。
+  // 微信文章的 section/div 深层嵌套和空 <li> 粘进知乎会被解析成空圆点和大片空白，
+  // 这里做白名单净化：只保留编辑器普遍支持的块级标签。
+  function sanitizeRichHtml(html) {
+    try {
+      const doc = new DOMParser().parseFromString(html, "text/html");
+      // 1. 移除无关节点
+      doc.querySelectorAll("script,style,svg,video,iframe,link,meta,input,button").forEach(
+        (n) => n.remove()
+      );
+      // 2. 表格转文本（知乎/头条/百家号编辑器不支持表格）
+      doc.querySelectorAll("table").forEach((t) => {
+        const frag = doc.createDocumentFragment();
+        t.querySelectorAll("tr").forEach((tr) => {
+          const cells = Array.from(tr.querySelectorAll("td,th"))
+            .map((td) => td.textContent.trim())
+            .filter(Boolean);
+          if (!cells.length) return;
+          const p = doc.createElement("p");
+          p.textContent = cells.join("｜");
+          frag.appendChild(p);
+        });
+        t.replaceWith(frag);
+      });
+      // 3. 解开容器标签（保留其子节点，img 等内容不丢）
+      doc
+        .querySelectorAll("section,div,article,main,span,figure,figcaption,center,font")
+        .forEach((n) => {
+          const parent = n.parentNode;
+          if (!parent) return;
+          while (n.firstChild) parent.insertBefore(n.firstChild, n);
+          n.remove();
+        });
+      // 4. 循环删除空块与空列表（删掉空 li 后可能产生空 ul，需迭代到稳定）
+      let changed = true;
+      while (changed) {
+        changed = false;
+        doc
+          .querySelectorAll("p,h1,h2,h3,h4,h5,h6,li,blockquote,pre")
+          .forEach((n) => {
+            if (!n.textContent.trim() && !n.querySelector("img")) {
+              n.remove();
+              changed = true;
+            }
+          });
+        doc.querySelectorAll("ul,ol").forEach((n) => {
+          if (!n.querySelector("li")) {
+            n.remove();
+            changed = true;
+          }
+        });
+      }
+      // 5. 属性白名单：只保留 a[href] 与 img[src]/img[alt]，去掉 style/class 等干扰
+      doc.querySelectorAll("*").forEach((n) => {
+        for (const a of Array.from(n.attributes)) {
+          const keep =
+            (n.tagName === "A" && a.name === "href") ||
+            (n.tagName === "IMG" && (a.name === "src" || a.name === "alt"));
+          if (!keep) n.removeAttribute(a.name);
+        }
       });
       return doc.body.innerHTML;
     } catch (e) {
@@ -263,10 +395,12 @@
         10000
       );
       if (editor) {
-        const m = insertPlainText(editor, p.markdown) || pasteData(editor, null, p.markdown);
-        return { ok: titleOk, method: m, message: titleOk ? "Markdown 已粘贴（表格/代码块原生支持）" : "正文已填，标题需手动填写" };
+        const m = await fillCodeEditor(editor, p.markdown);
+        if (m) {
+          return { ok: titleOk, method: m, message: titleOk ? "Markdown 已填充（表格/代码块原生支持）" : "正文已填，标题需手动填写" };
+        }
       }
-      return clipboardFallback(p.markdown, null, "未定位到 CSDN 编辑器，Markdown 已复制，请手动粘贴");
+      return clipboardFallback(p.markdown, null, "未定位到 CSDN 编辑器或填充失败，Markdown 已复制，请手动粘贴");
     },
 
     juejin: async (p) => {
@@ -284,50 +418,61 @@
         10000
       );
       if (editor) {
-        const m = insertPlainText(editor, p.markdown) || pasteData(editor, null, p.markdown);
-        return { ok: true, method: m, message: "已粘贴（发布前请选分类和标签）" };
+        const m = await fillCodeEditor(editor, p.markdown);
+        if (m) {
+          return { ok: true, method: m, message: "已填充（发布前请选分类和标签）" };
+        }
       }
-      return clipboardFallback(p.markdown, null, "未定位到掘金编辑器，Markdown 已复制，请手动粘贴");
+      return clipboardFallback(p.markdown, null, "掘金编辑器填充失败，Markdown 已复制，请手动粘贴");
     },
 
     jianshu: async (p) => {
       // 简书 /writer#/ 打开后是文章列表，需要先点「新建文章」
-      let editor = await waitFor(
-        () => q(["textarea", ".editor-area [contenteditable='true']", ".CodeMirror textarea"]),
-        3000
-      );
+      const EDITOR_SELS = [
+        ".cm-content[contenteditable='true']", // Markdown 模式（CodeMirror 6）
+        ".CodeMirror textarea",
+        ".editor-area [contenteditable='true']", // 富文本模式
+        "div[contenteditable='true']",
+        "textarea",
+      ];
+      let editor = await waitFor(() => q(EDITOR_SELS), 3000);
       if (!editor) {
         clickByText(["新建文章", "在下方新建文章"]);
         await sleep(1500);
-        editor = await waitFor(
-          () =>
-            q([
-              "textarea",
-              ".editor-area [contenteditable='true']",
-              ".CodeMirror textarea",
-              "[contenteditable='true']",
-            ]),
-          12000
-        );
+        editor = await waitFor(() => q(EDITOR_SELS), 12000);
       }
       if (editor) {
-        // 简书编辑器默认 Markdown 模式，直接粘贴
-        const m = insertPlainText(editor, p.markdown) || pasteData(editor, null, p.markdown);
+        // 双格式粘贴：富文本编辑器取 text/html（正确渲染），
+        // Markdown 编辑器取 text/plain（Markdown 源码），两种模式都不会乱
+        let m;
+        if (editor.tagName === "TEXTAREA") {
+          setNativeValue(editor, p.markdown);
+          m = "value";
+        } else {
+          pasteData(editor, sanitizeRichHtml(p.html), p.markdown);
+          m = "paste-dual";
+        }
         const titleOk = setTitle(
           ['textarea[placeholder*="标题"]', 'input[placeholder*="标题"]', "#note-title"],
           p.title
         );
-        return { ok: true, method: m, message: titleOk ? "已自动填充（右上角切换预览确认格式）" : "正文已填，标题需手动填写" };
+        return {
+          ok: true,
+          method: m,
+          message: titleOk
+            ? "已自动填充（若简书处于富文本模式，Markdown 会自动渲染为富文本）"
+            : "正文已填，标题需手动填写（默认标题「日期」需手动改）",
+        };
       }
-      return clipboardFallback(p.markdown, null, "未能打开简书编辑器，内容已复制，请手动新建文章后粘贴");
+      return clipboardFallback(p.markdown, p.html, "未能打开简书编辑器，内容已复制，请手动新建文章后粘贴");
     },
 
-    // ---------- 富文本平台：粘贴 HTML（表格已转文本） ----------
+    // ---------- 富文本平台：粘贴净化后的 HTML ----------
     zhihu: async (p) => {
       const titleOk = setTitle(['textarea[placeholder*="标题"]'], p.title);
       const editor = await waitFor(
         () =>
-          q([
+          qVisible([
             ".public-DraftEditor-content",
             '[data-contents="true"] [contenteditable="true"]',
             "div[contenteditable='true']",
@@ -335,81 +480,74 @@
         10000
       );
       if (editor) {
-        // 粘贴富文本 HTML（比粘贴 Markdown 依赖知乎自动转换更可靠）
-        const m = insertRich(editor, flattenTables(p.html), p.markdown);
-        return { ok: titleOk, method: m, message: titleOk ? "富文本已粘贴（知乎不支持表格，已转为文本）" : "正文已填，标题需手动填写" };
+        // 粘贴净化后的富文本 HTML（解开 section/div 嵌套、删空块空列表项，
+        // 避免知乎 Draft.js 解析出空圆点和大片空白；表格已转文本）
+        const m = await fillRichEditor(editor, sanitizeRichHtml(p.html), p.markdown);
+        if (m) {
+          return { ok: titleOk, method: m, message: titleOk ? "富文本已填充（知乎不支持表格，已转为文本）" : "正文已填，标题需手动填写" };
+        }
+        return clipboardFallback(p.markdown, p.html, "知乎编辑器填充失败，内容已复制，请手动粘贴");
       }
       return clipboardFallback(p.markdown, p.html, "未定位到知乎编辑器，内容已复制，请手动粘贴");
     },
 
     toutiao: async (p) => {
-      // 头条号可能落到首页，需要点「创作 → 文章」进入编辑器
-      let editor = await waitFor(
-        () =>
-          q([
-            ".editor-content[contenteditable='true']",
-            ".ProseMirror[contenteditable='true']",
-            "div[contenteditable='true']",
-          ]),
-        6000
-      );
-      let clickedNav = false;
+      // 头条号直达文章编辑器 URL；若落到后台首页则点「文章」进入
+      const findEditor = () =>
+        qVisible([
+          ".ProseMirror[contenteditable='true']",
+          ".editor-content[contenteditable='true']",
+          'div[contenteditable="true"][data-placeholder*="正文"]',
+          "div[contenteditable='true']",
+        ]);
+      let editor = await waitFor(findEditor, 6000);
       if (!editor) {
-        clickedNav = clickByText(["文章"]);
+        clickByText(["文章"]);
         await sleep(2500);
-        editor = await waitFor(
-          () =>
-            q([
-              ".editor-content[contenteditable='true']",
-              ".ProseMirror[contenteditable='true']",
-              "div[contenteditable='true']",
-            ]),
-          12000
-        );
+        editor = await waitFor(findEditor, 12000);
       }
       if (editor) {
         const titleOk = setTitle(
-          ['input[placeholder*="标题"]', 'textarea[placeholder*="标题"]'],
+          ['textarea[placeholder*="标题"]', 'input[placeholder*="标题"]'],
           p.title
         );
-        const m = insertRich(editor, flattenTables(p.html), p.markdown);
-        return { ok: true, method: m, message: "富文本已粘贴（请确认封面与图片上传情况）" };
+        const m = await fillRichEditor(editor, sanitizeRichHtml(p.html), p.markdown);
+        if (m) {
+          return { ok: true, method: m, message: "富文本已填充（请确认封面与图片上传情况）" };
+        }
+        return clipboardFallback(p.markdown, p.html, "头条编辑器填充失败，内容已复制，请手动粘贴");
       }
       return clipboardFallback(p.markdown, p.html, "未能进入头条编辑器，内容已复制，请手动发布");
     },
 
     baijiahao: async (p) => {
-      // 百家号落到内容管理页，需要点「发布作品 → 图文」
-      let editor = await waitFor(
-        () =>
-          q([
-            ".editor-content[contenteditable='true']",
-            ".ql-editor[contenteditable='true']",
-            "div[contenteditable='true']",
-          ]),
-        6000
-      );
+      // 百家号已直连图文编辑器 URL；若落到管理页则点「发布作品→发布图文」兜底
+      const findEditor = () =>
+        qVisible([
+          ".editor-content[contenteditable='true']",
+          ".ql-editor[contenteditable='true']",
+          ".ProseMirror[contenteditable='true']",
+          'div[contenteditable="true"][data-placeholder*="请输入正文"]',
+          "div[contenteditable='true']",
+        ]);
+      let editor = await waitFor(findEditor, 6000);
       if (!editor) {
         clickByText(["发布作品"]);
+        await sleep(2000);
+        clickByText(["发布图文"]);
         await sleep(1500);
-        clickByText(["发布图文", "图文"]);
-        editor = await waitFor(
-          () =>
-            q([
-              ".editor-content[contenteditable='true']",
-              ".ql-editor[contenteditable='true']",
-              "div[contenteditable='true']",
-            ]),
-          15000
-        );
+        editor = await waitFor(findEditor, 15000);
       }
       if (editor) {
         const titleOk = setTitle(
           ['input[placeholder*="标题"]', "#title", 'textarea[placeholder*="标题"]'],
           p.title
         );
-        const m = insertRich(editor, flattenTables(p.html), p.markdown);
-        return { ok: true, method: m, message: "富文本已粘贴（百家号审核严格，发布前检查导流内容）" };
+        const m = await fillRichEditor(editor, sanitizeRichHtml(p.html), p.markdown);
+        if (m) {
+          return { ok: true, method: m, message: "富文本已填充（百家号审核严格，发布前检查导流内容）" };
+        }
+        return clipboardFallback(p.markdown, p.html, "百家号编辑器填充失败，内容已复制，请手动粘贴");
       }
       return clipboardFallback(p.markdown, p.html, "未能进入百家号编辑器，内容已复制，请手动发布");
     },
@@ -443,7 +581,7 @@
         10000
       );
       if (editor) {
-        insertRich(editor, flattenTables(p.html), p.markdown);
+        insertRich(editor, sanitizeRichHtml(p.html), p.markdown);
         return { ok: true, method: "paste-html", message: titleOk ? "头条文章已填充（请检查封面图）" : "正文已填，标题需手动填写" };
       }
       return clipboardFallback(p.markdown, p.html, "头条文章编辑器未就绪，内容已复制，请手动粘贴");
