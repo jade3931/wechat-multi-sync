@@ -1544,18 +1544,23 @@
   };
 
   // ---------- 运行入口 ----------
+  // 适配器版本号：附在每条结果消息里，用于确认页面运行的是哪一版代码
+  const ADAPTER_VERSION = "0.4.3";
+
   async function runFill(platformId, payload, retries, phase) {
     retries = retries || 3;
     for (let i = 0; i < retries; i++) {
       if (FILLS[platformId]) {
         try {
-          return await FILLS[platformId](payload, phase);
+          const r = await FILLS[platformId](payload, phase);
+          if (r && r.message) r.message = `[v${ADAPTER_VERSION}] ` + r.message;
+          return r;
         } catch (e) {
           if (i === retries - 1) {
             return clipboardFallback(
               payload.markdown,
               payload.html,
-              "自动填充出错：" + e.message + "，内容已复制，请手动粘贴"
+              `[v${ADAPTER_VERSION}] 自动填充出错：` + e.message + "，内容已复制，请手动粘贴"
             );
           }
           await sleep(1500);
