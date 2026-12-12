@@ -1217,10 +1217,41 @@
             }
           } catch (e) {}
         };
+        // 清掉正文开头的代码碎片：文章含代码块时，百家号粘贴富文本会残留
+        // 孤立符号行（如 "}}"、"{"、");"）在正文最顶部
+        const deleteLeadingChars = (el, n) => {
+          const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+          let remain = n, endNode = null, endOffset = 0, node;
+          while ((node = walker.nextNode()) && remain > 0) {
+            const v = node.nodeValue || "";
+            if (v.length <= remain) { remain -= v.length; endNode = node; endOffset = v.length; }
+            else { endNode = node; endOffset = remain; remain = 0; }
+          }
+          if (!endNode) return;
+          const sel = window.getSelection();
+          const range = document.createRange();
+          range.setStart(el, 0);
+          range.setEnd(endNode, endOffset);
+          sel.removeAllRanges();
+          sel.addRange(range);
+          document.execCommand("delete", false, null);
+        };
+        const cleanBodyLead = () => {
+          try {
+            const text = editor.textContent || "";
+            // 只删除「独立成行的纯符号」开头：符号后必须紧跟换行，避免误删正常文字
+            const junk = text.match(/^[ \t\n]*[{}()[\];<>'"`|\\，。、]{1,10}[ \t]*\n/);
+            if (junk && text.length > junk[0].length + 20) {
+              deleteLeadingChars(editor, junk[0].length);
+            }
+          } catch (e) {}
+        };
+
         // 终极自愈：无论内容因什么原因落错框（标题超长且正文为空），
         // 都强制纠正——把导语搬进正文框，标题框重写真标题
         const repairBjh = async () => {
           try {
+            cleanBodyLead();
             const t = (titleEl.textContent || "").trim();
             const b = (editor.textContent || "").trim();
             if (t.length > 45) {
@@ -1276,6 +1307,8 @@
           if (curTitle > 45 && beforeTitle <= 45) await guardTitle();
         }
 
+        cleanBodyLead();
+
         // 上传长图（编辑器插图入口 → 封面入口逐级尝试）
         const uploaded = await bjhUploadImages(p, imgs);
 
@@ -1288,10 +1321,17 @@
           };
         }
 
-        // 图片上传不可用：退回富文本填充（只贴 HTML，不带 md 符号）
+        // 图片上传不可用：退回富文本填充。剥离代码块（全文已在长图中），
+        // 避免粘贴后残留 "}}" 等代码符号
+        const bjhHtml = (() => {
+          const d = document.createElement("div");
+          d.innerHTML = sanitizeRichHtml(p.html);
+          d.querySelectorAll("pre, code").forEach((e) => e.remove());
+          return d.innerHTML;
+        })();
         const m = await fillRichEditor(
           editor,
-          sanitizeRichHtml(p.html),
+          bjhHtml,
           mdToPlainText(p.markdown),
           true
         );
@@ -1545,7 +1585,7 @@
 
   // ---------- 运行入口 ----------
   // 适配器版本号：附在每条结果消息里，用于确认页面运行的是哪一版代码
-  const ADAPTER_VERSION = "0.4.3";
+  const ADAPTER_VERSION = "0.4.4";
 
   async function runFill(platformId, payload, retries, phase) {
     retries = retries || 3;
