@@ -815,18 +815,17 @@
     return uploaded;
   }
 
-  // 抖音文案：标题 + 精简摘要 + 引导语 + 5 个话题标签。
-  // 抖音描述上限 1000 字，实测超限会被截断——总长控制在 950 以内留余量
-  function buildDouyinCaption(title, plain) {
-    // 话题池：按文章关键词命中优先，不足 5 个时用通用热词补齐
+  // 按文章关键词挑 5 个话题标签（抖音/小红书共用）：命中优先，不足用通用热词补齐
+  function pickHashtags(title, plain) {
     const pool = [
-      ["AI", "#AI "], ["人工智能", "#AI "], ["Agent", "#AIAgent "], ["智能体", "#AIAgent "],
-      ["效率", "#效率工具 "], ["自动化", "#自动化 "], ["办公", "#办公技巧 "], ["职场", "#职场干货 "],
-      ["程序员", "#程序员 "], ["代码", "#编程 "], ["编程", "#编程 "], ["Python", "#Python "],
-      ["教程", "#教程 "], ["攻略", "#攻略 "], ["副业", "#副业 "], ["工具", "#工具分享 "],
-      ["科技", "#科技 "], ["数码", "#数码 "], ["Chrome", "#浏览器 "], ["浏览器", "#浏览器 "],
+      ["AI", "#AI"], ["人工智能", "#AI"], ["Agent", "#AIAgent"], ["智能体", "#AIAgent"],
+      ["效率", "#效率工具"], ["自动化", "#自动化"], ["办公", "#办公技巧"], ["职场", "#职场干货"],
+      ["程序员", "#程序员"], ["代码", "#编程"], ["编程", "#编程"], ["Python", "#Python"],
+      ["教程", "#教程"], ["攻略", "#攻略"], ["副业", "#副业"], ["工具", "#工具分享"],
+      ["科技", "#科技"], ["数码", "#数码"], ["Chrome", "#浏览器"], ["浏览器", "#浏览器"],
+      ["签到", "#自动签到"], ["积分", "#积分福利"],
     ];
-    const defaults = ["#AI ", "#效率工具 ", "#自动化 ", "#科技 ", "#干货分享 "];
+    const defaults = ["#AI", "#效率工具", "#自动化", "#科技", "#干货分享"];
     const text = title + "\n" + plain;
     const picked = [];
     for (const [kw, tag] of pool) {
@@ -837,14 +836,32 @@
       if (picked.length >= 5) break;
       if (!picked.includes(tag)) picked.push(tag);
     }
-    const tags = picked.join("").trim();
+    return picked.join(" ");
+  }
 
+  // 抖音文案：标题 + 精简摘要 + 引导语 + 5 个话题标签。
+  // 抖音描述上限 1000 字，实测超限会被截断——总长控制在 950 以内留余量
+  function buildDouyinCaption(title, plain) {
+    const tags = pickHashtags(title, plain);
     const guide = "\n\n🎬 完整内容做成了视频/图片，看完记得点赞收藏 👍";
     // 摘要长度动态计算，保证总长 ≤950
     const fixed = title.slice(0, 20) + "\n" + guide + "\n" + tags;
     let summary = plain.slice(0, Math.max(120, 950 - fixed.length - 4));
     if (plain.length > summary.length) summary = summary.replace(/[，。、；！？\s]+$/, "") + "……";
     summary = summary.replace(/·\s*/g, "").replace(/：\s*/g, "：");
+
+    const caption = title.slice(0, 20) + "\n" + summary + guide + "\n" + tags;
+    return caption.length > 1000 ? caption.slice(0, 995) + "…" : caption;
+  }
+
+  // 小红书文案：短摘要（用户反馈 785 字太长 → 控制在 400 字内）+ 引导语 + 5 个话题
+  function buildXhsCaption(title, plain) {
+    const tags = pickHashtags(title, plain);
+    const guide = "\n\n📖 完整内容已做成图片，左滑阅读全文 👉";
+    const fixed = title.slice(0, 20) + "\n" + guide + "\n" + tags;
+    let summary = plain.slice(0, Math.max(150, 620 - fixed.length));
+    if (plain.length > summary.length) summary = summary.replace(/[，。、；！？\s]+$/, "") + "……";
+    summary = summary.replace(/·\s*/g, "").replace(/\|/g, "｜").trim();
 
     const caption = title.slice(0, 20) + "\n" + summary + guide + "\n" + tags;
     return caption.length > 1000 ? caption.slice(0, 995) + "…" : caption;
@@ -1203,14 +1220,12 @@
         await sleep(6000); // 等待多张图处理
       }
 
-      // 文案：摘要 ≤780 字，超出部分提示看图片
+      // 文案：短摘要（≤400 字左右）+ 引导语 + 5 个话题标签，完整内容在长图里
       const titleOk = setTitle(
         ['input[placeholder*="标题"]', 'textarea[placeholder*="标题"]'],
         p.title.slice(0, 20)
       );
-      const caption =
-        plain.slice(0, 780) +
-        (plain.length > 780 ? "\n\n📖 完整内容已做成图片，左滑阅读全文 👉" : "");
+      const caption = buildXhsCaption(p.title, plain);
       const desc = await waitFor(
         () =>
           q([
