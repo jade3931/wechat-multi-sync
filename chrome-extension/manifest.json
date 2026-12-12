@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "公众号多平台同步助手",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "一键把微信公众号文章同步到 CSDN、知乎、掘金、简书、今日头条、百家号、微博、小红书、抖音",
   "permissions": ["scripting", "tabs", "storage"],
   "host_permissions": ["<all_urls>"],

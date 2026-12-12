@@ -47,8 +47,8 @@ const PLATFORMS = {
   xiaohongshu: {
     name: "小红书",
     editorUrl: "https://creator.xiaohongshu.com/publish/publish",
-    mode: "richtext",
-    notes: "长文需改写 ≤1000 字，本插件复制文案+提示手动配图",
+    mode: "graphic",
+    notes: "自动切图文形态：上传文章配图（无图自动生成标题封面）+ 填文案 + 直接发布",
   },
   douyin: {
     name: "抖音",

@@ -194,6 +194,53 @@
     return true;
   }
 
+  // 生成标题封面图（1080x1440 竖版，渐变底 + 标题文字），返回 dataURL
+  async function generateCoverImage(title) {
+    const W = 1080, H = 1440;
+    const canvas = document.createElement("canvas");
+    canvas.width = W;
+    canvas.height = H;
+    const ctx = canvas.getContext("2d");
+    const grad = ctx.createLinearGradient(0, 0, W, H);
+    grad.addColorStop(0, "#ff2442");
+    grad.addColorStop(1, "#ff6b81");
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, W, H);
+    // 标题自动换行
+    ctx.fillStyle = "#ffffff";
+    ctx.textBaseline = "top";
+    const fontSize = title.length > 12 ? 88 : 108;
+    ctx.font = `bold ${fontSize}px "PingFang SC", "Microsoft YaHei", sans-serif`;
+    const maxW = W - 160;
+    const lines = [];
+    let line = "";
+    for (const ch of title.slice(0, 20)) {
+      if (ctx.measureText(line + ch).width > maxW) {
+        lines.push(line);
+        line = ch;
+      } else {
+        line += ch;
+      }
+    }
+    if (line) lines.push(line);
+    const lh = fontSize * 1.35;
+    const startY = (H - lines.length * lh) / 2;
+    lines.forEach((l, i) => ctx.fillText(l, 80, startY + i * lh));
+    // 底部小字
+    ctx.font = "36px 'PingFang SC', sans-serif";
+    ctx.fillStyle = "rgba(255,255,255,0.85)";
+    ctx.fillText("长按识别 · 阅读全文", 80, H - 120);
+    return new Promise((resolve) => canvas.toBlob(
+      (blob) => {
+        const fr = new FileReader();
+        fr.onload = () => resolve(fr.result);
+        fr.readAsDataURL(blob);
+      },
+      "image/jpeg",
+      0.92
+    ));
+  }
+
   // ---------- 各平台适配器 ----------
   // payload: { title, markdown, html, imageData([dataURL]), imagesCount }
 
@@ -402,34 +449,74 @@
       return clipboardFallback(p.markdown, p.html, "头条文章编辑器未就绪，内容已复制，请手动粘贴");
     },
 
-    // ---------- 小红书：写长文形态 ----------
+    // ---------- 小红书：上传图文形态，自动传图并直接发布 ----------
     xiaohongshu: async (p) => {
-      // 点「写长文」页签（默认是「上传视频」）
-      clickByText(["写长文"]);
+      // 点「上传图文」页签（默认是「上传视频」）
+      clickByText(["上传图文"]);
       await sleep(2000);
-      const editor = await waitFor(
-        () =>
-          q([
-            ".ProseMirror[contenteditable='true']",
-            ".ql-editor[contenteditable='true']",
-            "div[contenteditable='true']",
-          ]),
-        12000
+
+      // 上传图片：优先文章配图（最多 9 张）；无图时用标题自动生成一张封面图
+      const fileInput = await waitFor(
+        () => q(['input[type="file"][accept*="image"]', 'input[type="file"]']),
+        10000
       );
-      if (!editor) {
-        return clipboardFallback(p.markdown, p.html, "未能进入小红书「写长文」编辑器，内容已复制，请手动操作");
+      let uploaded = 0;
+      let imgs = (p.imageData || []).slice(0, 9);
+      if (!imgs.length) {
+        imgs = [await generateCoverImage(p.title)];
       }
+      if (fileInput) {
+        uploaded = await uploadImages(fileInput, imgs);
+        await sleep(4000); // 等待缩略图生成
+      }
+
+      // 填标题（≤20 字）与正文（纯文本 ≤1000 字）
       const titleOk = setTitle(
         ['input[placeholder*="标题"]', 'textarea[placeholder*="标题"]'],
         p.title.slice(0, 20)
       );
-      const m = insertRich(editor, flattenTables(p.html), mdToPlainText(p.markdown));
+      const caption = mdToPlainText(p.markdown).slice(0, 950);
+      const desc = await waitFor(
+        () =>
+          q([
+            ".ql-editor[contenteditable='true']",
+            'textarea[placeholder*="正文"]',
+            'div[contenteditable="true"]',
+          ]),
+        8000
+      );
+      let filled = false;
+      if (desc) {
+        filled = insertPlainText(desc, caption) || pasteData(desc, null, caption);
+      }
+
+      // 直接点击发布
+      await sleep(1000);
+      let published = false;
+      const all = Array.from(document.querySelectorAll("button, a, [role=button]"));
+      const publishBtn = all.find(
+        (e) =>
+          e.textContent.trim() === "发布" &&
+          e.offsetParent !== null // 可见
+      );
+      if (publishBtn) {
+        try {
+          publishBtn.click();
+          published = true;
+        } catch (e) {}
+      }
+
+      if (published) {
+        return {
+          ok: true,
+          method: "xhs-graphic",
+          message: `已自动发布：上传 ${uploaded} 张图（无图时自动生成标题封面），标题/文案已填`,
+        };
+      }
       return {
-        ok: true,
-        method: m,
-        message: titleOk
-          ? "写长文已填充（长文自动生成封面，发布前检查排版）"
-          : "正文已填，标题需手动填写",
+        ok: uploaded || filled,
+        method: "xhs-graphic",
+        message: `图文已准备（${uploaded} 张图），但未找到发布按钮，请手动点击发布`,
       };
     },
 
