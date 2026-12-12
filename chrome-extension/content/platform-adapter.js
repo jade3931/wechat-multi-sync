@@ -4,7 +4,6 @@
 // v0.2 关键修复：
 // 1. 行内插入改用「剪贴板 paste 事件」——execCommand insertText 会吞掉换行导致格式全乱
 // 2. 掘金/简书/头条/百家号：打开后台后需先点击界面入口（新建文章/发布图文），不能只开 URL
-// 3. 微博：两段式（先点头条文章入口 → 新页签里填内容）
 // 4. 小红书：切「写长文」形态；抖音：切「图文」形态 + 自动上传图片（首图为封面）
 // 5. 知乎/头条/百家号：表格转文本（这些编辑器不支持表格）
 
@@ -1310,87 +1309,6 @@
       return clipboardFallback(p.markdown, p.html, "未能进入百家号编辑器，内容已复制，请手动发布");
     },
 
-    // ---------- 微博：两段式 ----------
-    weibo: async (p, phase) => {
-      if (phase === 1) {
-        // 在 weibo.com 首页点「头条文章」入口（会打开新页签）
-        const clicked = clickByText(["头条文章"]);
-        if (clicked) {
-          return { ok: true, method: "clicked", phase: 1, message: "已点击头条文章，等待编辑器页签..." };
-        }
-        return clipboardFallback(p.markdown, p.html, "未找到「头条文章」入口（可能未开通），内容已复制，请手动打开头条文章粘贴");
-      }
-      // phase 2：在头条文章编辑器内填充（编辑器由 background 直连打开）
-      const titleOk = setTitle(
-        ['textarea[placeholder*="标题"]', 'input[placeholder*="标题"]', "#title"],
-        p.title
-      );
-      const summary = q(['textarea[placeholder*="摘要"]', 'textarea[placeholder*="简介"]']);
-      if (summary) {
-        setNativeValue(summary, mdToPlainText(p.markdown).slice(0, 90));
-      }
-      const editor = await waitFor(
-        () =>
-          qVisible([
-            ".ProseMirror[contenteditable='true']",
-            ".ql-editor[contenteditable='true']",
-            "div[contenteditable='true']",
-          ]),
-        12000
-      );
-      if (editor) {
-        const m = await fillRichEditor(editor, sanitizeRichHtml(p.html), mdToPlainText(p.markdown));
-        if (m) {
-          // 封面：用文章首图自动填「设置封面图」
-          let coverOk = false;
-          try {
-            const coverInput = q(['input[type="file"][accept*="image"]']);
-            if (coverInput && p.imageData && p.imageData.length) {
-              coverOk = (await uploadImages(coverInput, [p.imageData[0]], 1)) > 0;
-            }
-          } catch (e) { /* 封面选填，失败忽略 */ }
-          // 发布按钮在页面最底部（封面/导语/阅读权限下方）：
-          // 渐进式滚动整页触发懒加载渲染，再查找并点击
-          const total = document.body.scrollHeight;
-          for (let y = 0; y < total; y += 600) {
-            window.scrollTo(0, y);
-            await sleep(150);
-          }
-          window.scrollTo(0, total);
-          await sleep(1200);
-
-          const publishTexts = ["发布文章", "发表文章", "发布", "发表"];
-          let pub = findButtonByText(publishTexts);
-          if (!pub) {
-            // 滚动可能触发底栏懒渲染，再等一轮重找
-            await sleep(2000);
-            pub = findButtonByText(publishTexts);
-          }
-          let clickedPublish = false;
-          if (pub) {
-            realClick(pub);
-            clickedPublish = true;
-            await sleep(2500);
-            // 发布确认弹窗：点「发布/确认/确定」
-            const confirm = findButtonByText(["发布", "确认", "确定", "确认发布"]);
-            if (confirm) {
-              realClick(confirm);
-              await sleep(1500);
-            }
-          }
-          return {
-            ok: true,
-            method: m,
-            message: clickedPublish
-              ? `已自动填充并点击发布${coverOk ? "（封面已传文章首图）" : "（封面请手动补，选填）"}`
-              : "已填充并滚到页底但未找到发布按钮（按钮文本可能是「发表文章」），请手动点击；内容不会丢失",
-          };
-        }
-        return clipboardFallback(p.markdown, p.html, "头条文章编辑器填充失败，内容已复制，请手动粘贴");
-      }
-      return clipboardFallback(p.markdown, p.html, "头条文章编辑器未就绪，内容已复制，请手动粘贴");
-    },
-
     // ---------- 小红书：封面 + 全文长图 + 精简文案，直接发布 ----------
     xiaohongshu: async (p) => {
       // 点「上传图文」页签（默认是「上传视频」）
@@ -1551,7 +1469,7 @@
 
   // ---------- 运行入口 ----------
   // 适配器版本号：附在每条结果消息里，用于确认页面运行的是哪一版代码
-  const ADAPTER_VERSION = "0.4.6";
+  const ADAPTER_VERSION = "0.4.7";
 
   async function runFill(platformId, payload, retries, phase) {
     retries = retries || 3;

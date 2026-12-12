@@ -38,12 +38,6 @@ const PLATFORMS = {
     mode: "graphic",
     notes: "小红书同款：标题(≤40字)+短导语+全文长图；图片上传失败退回富文本",
   },
-  weibo: {
-    name: "微博",
-    editorUrl: "https://card.weibo.com/article/h5/editor#/",
-    mode: "richtext",
-    notes: "长文走头条文章（编辑器直连）；不支持时降级为复制短文案",
-  },
   xiaohongshu: {
     name: "小红书",
     editorUrl: "https://creator.xiaohongshu.com/publish/publish",

@@ -301,69 +301,9 @@ async function fillInMainWorld(tabId, fillFn, payload) {
   }
 }
 
-// 等待出现一个新页签（微博头条文章会开新页签）
-function waitForNewTab(pred, timeoutMs) {
-  return new Promise((resolve) => {
-    const t0 = Date.now();
-    const timer = setInterval(async () => {
-      const tabs = await chrome.tabs.query({});
-      const hit = tabs.find(pred);
-      if (hit) {
-        clearInterval(timer);
-        resolve(hit);
-      } else if (Date.now() - t0 > (timeoutMs || 15000)) {
-        clearInterval(timer);
-        resolve(null);
-      }
-    }, 800);
-  });
-}
-
-// 微博：直连头条文章编辑器（card.weibo.com），失败再退回「首页点入口」老流程
-async function publishWeibo(payload) {
-  const tab = await chrome.tabs.create({
-    url: "https://card.weibo.com/article/h5/editor#/",
-    active: false,
-  });
-  await waitForTab(tab.id, 30000);
-  await new Promise((r) => setTimeout(r, 3000));
-  await injectAdapter(tab.id);
-  const r1 = await runFillOn(tab.id, "weibo", payload, 2);
-  if (r1 && r1.ok && r1.method !== "clipboard") return r1; // 直连成功
-
-  // 兜底：打开 weibo.com 首页点「头条文章」（开新页签）→ 捕获新页签填充
-  const home = await chrome.tabs.create({ url: "https://weibo.com", active: false });
-  await waitForTab(home.id, 30000);
-  await new Promise((r) => setTimeout(r, 4000));
-  await injectAdapter(home.id);
-  const r2 = await runFillOn(home.id, "weibo", payload, 1);
-  if (r2 && r2.method === "clipboard") return r2; // 找不到入口，已降级
-
-  const newTab = await waitForNewTab(
-    (t) =>
-      t.id !== home.id &&
-      t.id !== tab.id &&
-      t.url &&
-      /weibo\.com\/(ttarticle|p\/ttarticle|article)|card\.weibo\.com/.test(t.url),
-    15000
-  );
-  if (!newTab) {
-    return {
-      ok: true,
-      method: "clipboard",
-      message: "未检测到头条文章编辑器页签，内容已复制到剪贴板，请手动粘贴发布",
-    };
-  }
-  await waitForTab(newTab.id, 30000);
-  await new Promise((r) => setTimeout(r, 3000));
-  await injectAdapter(newTab.id);
-  return await runFillOn(newTab.id, "weibo", payload, 2);
-}
-
 async function publishToPlatform(platformId, payload) {
   const platform = PLATFORMS[platformId];
   if (!platform) return { ok: false, message: "未知平台" };
-  if (platformId === "weibo") return publishWeibo(payload);
   // 抖音需要前台页签：视频录制依赖计时器，后台页签会被 Chrome 节流
   const tab = await chrome.tabs.create({
     url: platform.editorUrl,

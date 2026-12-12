@@ -81,7 +81,8 @@ function addLog(platformId, message, cls) {
   logArea.classList.remove("hidden");
   const line = document.createElement("div");
   line.className = "log-line " + (cls || "run");
-  line.innerHTML = `<span class="tag">${PLATFORMS[platformId].name}</span><span class="msg">${message}</span>`;
+  const tag = (PLATFORMS[platformId] && PLATFORMS[platformId].name) || "进度";
+  line.innerHTML = `<span class="tag">${tag}</span><span class="msg">${message}</span>`;
   logEl.appendChild(line);
   logEl.scrollTop = logEl.scrollHeight;
 }
@@ -100,7 +101,7 @@ async function publish() {
     }
     if (msg.type === "publishDone") {
       const fails = Object.values(msg.results).filter((r) => !r.ok).length;
-      addLog("weibo", fails ? `完成，${fails} 个平台需手动处理` : "全部完成！", fails ? "fail" : "ok");
+      addLog("all", fails ? `完成，${fails} 个平台需手动处理` : "全部完成！", fails ? "fail" : "ok");
       publishBtn.disabled = false;
     }
   });
