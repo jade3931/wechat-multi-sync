@@ -815,6 +815,41 @@
     return uploaded;
   }
 
+  // 抖音文案：标题 + 精简摘要 + 引导语 + 5 个话题标签。
+  // 抖音描述上限 1000 字，实测超限会被截断——总长控制在 950 以内留余量
+  function buildDouyinCaption(title, plain) {
+    // 话题池：按文章关键词命中优先，不足 5 个时用通用热词补齐
+    const pool = [
+      ["AI", "#AI "], ["人工智能", "#AI "], ["Agent", "#AIAgent "], ["智能体", "#AIAgent "],
+      ["效率", "#效率工具 "], ["自动化", "#自动化 "], ["办公", "#办公技巧 "], ["职场", "#职场干货 "],
+      ["程序员", "#程序员 "], ["代码", "#编程 "], ["编程", "#编程 "], ["Python", "#Python "],
+      ["教程", "#教程 "], ["攻略", "#攻略 "], ["副业", "#副业 "], ["工具", "#工具分享 "],
+      ["科技", "#科技 "], ["数码", "#数码 "], ["Chrome", "#浏览器 "], ["浏览器", "#浏览器 "],
+    ];
+    const defaults = ["#AI ", "#效率工具 ", "#自动化 ", "#科技 ", "#干货分享 "];
+    const text = title + "\n" + plain;
+    const picked = [];
+    for (const [kw, tag] of pool) {
+      if (picked.length >= 5) break;
+      if (text.includes(kw) && !picked.includes(tag)) picked.push(tag);
+    }
+    for (const tag of defaults) {
+      if (picked.length >= 5) break;
+      if (!picked.includes(tag)) picked.push(tag);
+    }
+    const tags = picked.join("").trim();
+
+    const guide = "\n\n🎬 完整内容做成了视频/图片，看完记得点赞收藏 👍";
+    // 摘要长度动态计算，保证总长 ≤950
+    const fixed = title.slice(0, 20) + "\n" + guide + "\n" + tags;
+    let summary = plain.slice(0, Math.max(120, 950 - fixed.length - 4));
+    if (plain.length > summary.length) summary = summary.replace(/[，。、；！？\s]+$/, "") + "……";
+    summary = summary.replace(/·\s*/g, "").replace(/：\s*/g, "：");
+
+    const caption = title.slice(0, 20) + "\n" + summary + guide + "\n" + tags;
+    return caption.length > 1000 ? caption.slice(0, 995) + "…" : caption;
+  }
+
   // ---------- 各平台适配器 ----------
   // payload: { title, markdown, html, imageData([dataURL]), imagesCount }
 
@@ -1226,6 +1261,7 @@
       // 画面：设计好的标题封面 + 全文长图（最多 9 页）
       const pages = await generateArticleImages(p.title, plain, 9);
       const imgs = [await generateCoverImage(p.title), ...pages];
+      const caption = buildDouyinCaption(p.title, plain);
 
       // 视频入口（默认页签即「上传视频」）
       clickByText(["上传视频"]);
@@ -1244,13 +1280,6 @@
         const n = await uploadImages(videoInput, [videoDataURL], 1);
         if (n) {
           await sleep(10000); // 等视频转码处理
-          // 精简文案：摘要 ≤300 字
-          const caption =
-            p.title.slice(0, 20) +
-            "\n" +
-            plain.slice(0, 280) +
-            (plain.length > 280 ? "……" : "") +
-            "\n\n🎬 完整内容做成了视频，看完记得点赞收藏 👍";
           const desc = await waitFor(
             () =>
               q([
@@ -1277,7 +1306,7 @@
       clickByText(["图文"]);
       await sleep(2000);
       const fileInput = await waitFor(
-        () => q(['input[type="file"][accept*="image"]', 'input[type="file"]']),
+        () => q(['input[type="file"][accept*="image"]']),
         10000
       );
       let uploaded = 0;
@@ -1285,9 +1314,6 @@
         uploaded = await uploadImages(fileInput, imgs, 18);
         await sleep(4000);
       }
-      const caption =
-        plain.slice(0, 300) +
-        (plain.length > 300 ? "……\n\n📖 完整内容在图片里，左滑阅读 👉" : "");
       const desc = await waitFor(
         () =>
           q([
