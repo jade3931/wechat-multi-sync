@@ -1015,79 +1015,43 @@
     },
 
     toutiao: async (p) => {
-      // 头条号直达文章编辑器 URL；若落到后台首页则点「文章」进入。
-      // 头条编辑器是 ProseMirror，正文 placeholder 不一定挂在属性上，
-      // 按 placeholder 找框曾全部落空（标题正文都为空）。改用「位置序」
-      // 定位（同百家号）：文档序第一个大编辑框=标题，其下面积最大者=正文，
-      // 并排除右侧「创作助手」AI 面板的输入框
-      const findTtFields = () => {
-        const eds = Array.from(
-          document.querySelectorAll("[contenteditable='true']")
-        ).filter((e) => {
-          const r = e.getBoundingClientRect();
-          if (r.width <= 200 || r.height <= 40) return false;
-          const panel = e.closest("[class*='assistant'], [class*='helper'], [class*='panel'], [class*='sidebar']");
-          return !/assistant|助手|sidebar/i.test(String(e.className) + " " + ((panel && panel.className) || ""));
-        });
-        if (!eds.length) return null;
-        const ph = (e) =>
-          e.getAttribute("data-placeholder") ||
-          e.getAttribute("placeholder") ||
-          e.getAttribute("aria-placeholder") ||
-          "";
-        const title = eds.find((e) => ph(e).includes("标题")) || eds[0];
-        const tr = title.getBoundingClientRect();
-        const body = eds
-          .filter((e) => e !== title && e.getBoundingClientRect().top >= tr.top + 20)
-          .sort(
-            (a, b) =>
-              b.getBoundingClientRect().width * b.getBoundingClientRect().height -
-              a.getBoundingClientRect().width * a.getBoundingClientRect().height
-          )[0];
-        return body ? { title, body } : null;
-      };
-      let fields = await waitFor(findTtFields, 8000);
-      if (!fields) {
+      // 头条实测 DOM（已在真实编辑器页验证）：
+      // - 标题是 <textarea placeholder="请输入文章标题（2～30个字）">，不是 contenteditable
+      // - 正文是页面里唯一的大 <div contenteditable>（ProseMirror）
+      // - 右侧「头条创作助手」输入框是 <textarea>，不会被 contenteditable 选择器误中
+      // 注意：之前按「文档序第一个编辑框=标题」定位在头条必然失败——
+      // 唯一的 contenteditable 就是正文框本身，函数永远返回 null，什么都不填
+      let editor = await waitFor(() => findBodyEditor(null, null), 8000);
+      if (!editor) {
         clickByText(["文章", "写文章"]);
         await sleep(3000);
-        fields = await waitFor(findTtFields, 15000);
+        editor = await waitFor(() => findBodyEditor(null, null), 15000);
       }
-      if (fields && fields.body) {
-        const { title: titleEl, body: editor } = fields;
-        // 标题：placeholder 含「标题」的框优先（位置序定位失败时走 setTitleSmart）
+      if (editor) {
+        // 标题：textarea，直接 setNativeValue（React 受控组件可触发 onChange）
         let titleOk = false;
-        try {
-          titleEl.focus();
-          document.execCommand("selectAll", false, null);
-          document.execCommand("insertText", false, p.title.slice(0, 30));
-          await sleep(400);
-          const t = (titleEl.textContent || "").trim();
-          titleOk = t.length >= 2 && t.length <= 32 && t.includes(p.title.slice(0, 6));
-        } catch (e) {}
+        const titleTa = q([
+          'textarea[placeholder*="文章标题"]',
+          'textarea[placeholder*="标题"]',
+        ]);
+        if (titleTa) {
+          setNativeValue(titleTa, p.title.slice(0, 30));
+          await sleep(300);
+          const t = (titleTa.value || "").trim();
+          titleOk = t.length >= 2 && t.length <= 32;
+        }
+        // 兜底：若标题是 contenteditable（页面改版），走 setTitleSmart
         if (!titleOk) {
           titleOk = setTitleSmart(
             [
               '[contenteditable="true"][data-placeholder*="标题"]',
-              'textarea[placeholder*="标题"]',
               'input[placeholder*="标题"]',
             ],
             p.title.slice(0, 30)
           );
         }
 
-        // 标题守护：正文粘贴误落标题框时（>35 字）清空重写
-        const guardTitle = async () => {
-          try {
-            const t = (titleEl.textContent || "").trim();
-            if (t.length > 35) {
-              titleEl.focus();
-              document.execCommand("selectAll", false, null);
-              document.execCommand("insertText", false, p.title.slice(0, 30));
-            }
-          } catch (e) {}
-        };
-
-        // 正文填充：粘贴 → beforeinput → insertHTML → insertText，逐级校验
+        // 正文四级填充：粘贴 → beforeinput → insertHTML → insertText，逐级校验
         const html = sanitizeRichHtml(p.html);
         const plain = mdToPlainText(p.markdown);
         const okLen = Math.min(50, Math.max(20, Math.floor(plain.length / 8)));
@@ -1111,8 +1075,7 @@
         let method = null;
         for (let round = 0; round < 2 && !method; round++) {
           // 每轮重新定位（编辑器可能重挂载）
-          const again = findTtFields();
-          const target = (again && again.body) || editor;
+          const target = findBodyEditor(null, null) || editor;
           // 1) 合成粘贴（text/html + text/plain）
           try {
             target.click();
@@ -1144,7 +1107,6 @@
           if (len(target) >= okLen) { method = "insertText"; break; }
           await sleep(1500);
         }
-        await guardTitle();
         if (method) {
           return { ok: true, method, message: titleOk ? "标题已替换，富文本已填充（请确认封面与图片）" : "正文已填充，标题需手动填写（2~30字）" };
         }
@@ -1239,10 +1201,14 @@
         const cleanBodyLead = () => {
           try {
             const text = editor.textContent || "";
-            // 只删除「独立成行的纯符号」开头：符号后必须紧跟换行，避免误删正常文字
-            const junk = text.match(/^[ \t\n]*[{}()[\];<>'"`|\\，。、]{1,10}[ \t]*\n/);
-            if (junk && text.length > junk[0].length + 20) {
-              deleteLeadingChars(editor, junk[0].length);
+            // 关键：块元素之间在 textContent 里不产生换行符（实测 "}}一个每天…"），
+            // 所以不能要求符号后必须紧跟 \n，只要开头是一段纯代码符号即可
+            const m = text.match(/^[\s{}[\];<>]{1,20}/);
+            if (!m || !/[{}[\];]/.test(m[0])) return; // 必须确实含代码符号
+            const next = text.charAt(m[0].length);
+            // 下一字符须是正常文字（非符号），且剩余内容足够长，避免误删
+            if (next && !/[\s{}[\];<>]/.test(next) && text.length > m[0].length + 20) {
+              deleteLeadingChars(editor, m[0].length);
             }
           } catch (e) {}
         };
@@ -1585,7 +1551,7 @@
 
   // ---------- 运行入口 ----------
   // 适配器版本号：附在每条结果消息里，用于确认页面运行的是哪一版代码
-  const ADAPTER_VERSION = "0.4.4";
+  const ADAPTER_VERSION = "0.4.5";
 
   async function runFill(platformId, payload, retries, phase) {
     retries = retries || 3;
