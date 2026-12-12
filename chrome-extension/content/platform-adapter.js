@@ -1047,52 +1047,102 @@
     baijiahao: async (p) => {
       // 百家号已直连图文编辑器 URL；若落到管理页则点「发布作品→发布图文」兜底
       dismissBjhErrorDialog(); // 先关掉可能的报错弹窗（如上一轮误传视频弹出的）
-      let editor = await waitFor(() => findBodyEditor("正文", "标题"), 6000);
-      if (!editor) {
+      // 百家号标题/正文都是 contenteditable 且 placeholder 不一定挂在属性上，
+      // 按「面积最大」选框曾误把标题框当正文（全文灌进标题 4730/64）。
+      // 改用「位置序」定位：文档序第一个大编辑框=标题，标题下方面积最大者=正文
+      const findBjhFields = () => {
+        const eds = Array.from(
+          document.querySelectorAll("[contenteditable='true']")
+        ).filter((e) => {
+          const r = e.getBoundingClientRect();
+          if (r.width <= 200 || r.height <= 40) return false;
+          // 排除右侧 AI 助手面板里的输入框
+          const panel = e.closest("[class*='assistant'], [class*='helper'], [class*='panel']");
+          return !/assistant|助手|ai-creator/i.test(String(e.className) + " " + ((panel && panel.className) || ""));
+        });
+        if (!eds.length) return null;
+        const ph = (e) =>
+          e.getAttribute("data-placeholder") ||
+          e.getAttribute("placeholder") ||
+          e.getAttribute("data-placeholder2") ||
+          "";
+        const title = eds.find((e) => ph(e).includes("标题")) || eds[0];
+        const tr = title.getBoundingClientRect();
+        const body = eds
+          .filter((e) => e !== title && e.getBoundingClientRect().top >= tr.top + 20)
+          .sort(
+            (a, b) =>
+              b.getBoundingClientRect().width * b.getBoundingClientRect().height -
+              a.getBoundingClientRect().width * a.getBoundingClientRect().height
+          )[0];
+        return body ? { title, body } : null;
+      };
+      let fields = await waitFor(findBjhFields, 6000);
+      if (!fields) {
         clickByText(["发布作品"]);
         await sleep(2000);
         clickByText(["发布图文"]);
         await sleep(1500);
-        editor = await waitFor(() => findBodyEditor("正文", "标题"), 15000);
+        fields = await waitFor(findBjhFields, 15000);
       }
-      if (editor) {
-        // 标题只放标题本身（≤40 字，64 上限内）：候选含 contenteditable 标题框
-        const titleOk = setTitleSmart(
-          [
-            '[contenteditable="true"][data-placeholder*="标题"]',
-            'input[placeholder*="标题"]',
-            "#title",
-            'textarea[placeholder*="标题"]',
-          ],
-          p.title.slice(0, 40)
-        );
+      if (fields && fields.body) {
+        const { title: titleEl, body: editor } = fields;
+        // 标题守护：标题框内容超过 45 字即为被污染，清空重写为真标题
+        const guardTitle = async () => {
+          try {
+            const t = (titleEl.textContent || "").trim();
+            if (t.length > 45) {
+              titleEl.focus();
+              document.execCommand("selectAll", false, null);
+              document.execCommand("insertText", false, p.title.slice(0, 40));
+              await sleep(300);
+            }
+          } catch (e) {}
+        };
+        // 写标题（contenteditable：全选替换），写完校验
+        let titleOk = false;
+        try {
+          titleEl.focus();
+          document.execCommand("selectAll", false, null);
+          document.execCommand("insertText", false, p.title.slice(0, 40));
+          await sleep(400);
+          const t = (titleEl.textContent || "").trim();
+          titleOk = t.length > 0 && t.length <= 45 && t.includes(p.title.slice(0, 8));
+        } catch (e) {}
+        if (!titleOk) {
+          try { pasteData(titleEl, null, p.title.slice(0, 40)); } catch (e) {}
+        }
 
         // 小红书同款效果：短导语 + 全文长图（封面 + 分页长图）
         const plain = mdToPlainText(p.markdown);
         const pages = await generateArticleImages(p.title, plain, 17);
         const imgs = [await generateCoverImage(p.title), ...pages];
 
-        // 先填短导语到正文框，并校验确实写入了正文（而非标题）
+        // 先填短导语到正文框，校验：正文增长 且 标题框没被污染
         const lead =
           plain.slice(0, 200) +
           (plain.length > 200 ? "……\n\n📄 完整内容已整理成图片，往下看 👇" : "");
         let leadOk = false;
         for (let i = 0; i < 2 && !leadOk; i++) {
+          const beforeBody = (editor.textContent || "").length;
+          const beforeTitle = (titleEl.textContent || "").trim().length;
           try {
-            editor = findBodyEditor("正文", "标题") || editor;
             editor.focus();
             placeCaret(editor);
             pasteData(editor, null, lead);
           } catch (e) {}
           await sleep(1200);
-          leadOk = (editor.textContent || "").includes("完整内容已整理成图片") ||
-            (editor.textContent || "").length > 80;
+          const curTitle = (titleEl.textContent || "").trim().length;
+          leadOk = (editor.textContent || "").length > beforeBody + 50 && curTitle <= 45;
+          // 粘贴误落到标题框：立即清空重写
+          if (curTitle > 45 && beforeTitle <= 45) await guardTitle();
         }
 
         // 上传长图（编辑器插图入口 → 封面入口逐级尝试）
         const uploaded = await bjhUploadImages(p, imgs);
 
         if (uploaded > 0) {
+          await guardTitle();
           return {
             ok: true,
             method: "bjh-longimage",
@@ -1107,6 +1157,7 @@
           mdToPlainText(p.markdown),
           true
         );
+        await guardTitle();
         if (m) {
           return { ok: true, method: m, message: "富文本已填充（百家号审核严格，发布前检查导流内容）" };
         }
