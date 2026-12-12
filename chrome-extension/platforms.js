@@ -40,9 +40,9 @@ const PLATFORMS = {
   },
   weibo: {
     name: "微博",
-    editorUrl: "https://weibo.com",
+    editorUrl: "https://card.weibo.com/article/h5/editor#/",
     mode: "richtext",
-    notes: "长文走头条文章；不支持时降级为复制短文案",
+    notes: "长文走头条文章（编辑器直连）；不支持时降级为复制短文案",
   },
   xiaohongshu: {
     name: "小红书",

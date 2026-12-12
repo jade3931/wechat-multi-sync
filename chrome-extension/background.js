@@ -122,21 +122,32 @@ function waitForNewTab(pred, timeoutMs) {
   });
 }
 
-// 微博两段式：phase1 在首页点「头条文章」（开新页签）→ phase2 在编辑器里填充
+// 微博：直连头条文章编辑器（card.weibo.com），失败再退回「首页点入口」老流程
 async function publishWeibo(payload) {
-  const tab = await chrome.tabs.create({ url: "https://weibo.com", active: false });
+  const tab = await chrome.tabs.create({
+    url: "https://card.weibo.com/article/h5/editor#/",
+    active: false,
+  });
   await waitForTab(tab.id, 30000);
-  await new Promise((r) => setTimeout(r, 4000));
+  await new Promise((r) => setTimeout(r, 3000));
   await injectAdapter(tab.id);
-  const r1 = await runFillOn(tab.id, "weibo", payload, 1);
-  if (r1 && r1.method === "clipboard") return r1; // 找不到入口，已降级
+  const r1 = await runFillOn(tab.id, "weibo", payload, 2);
+  if (r1 && r1.ok && r1.method !== "clipboard") return r1; // 直连成功
 
-  // 等待头条文章编辑器新页签（URL 一般含 ttarticle 或 article 编辑路径）
+  // 兜底：打开 weibo.com 首页点「头条文章」（开新页签）→ 捕获新页签填充
+  const home = await chrome.tabs.create({ url: "https://weibo.com", active: false });
+  await waitForTab(home.id, 30000);
+  await new Promise((r) => setTimeout(r, 4000));
+  await injectAdapter(home.id);
+  const r2 = await runFillOn(home.id, "weibo", payload, 1);
+  if (r2 && r2.method === "clipboard") return r2; // 找不到入口，已降级
+
   const newTab = await waitForNewTab(
     (t) =>
+      t.id !== home.id &&
       t.id !== tab.id &&
       t.url &&
-      /weibo\.com\/(ttarticle|p\/ttarticle|article)/.test(t.url),
+      /weibo\.com\/(ttarticle|p\/ttarticle|article)|card\.weibo\.com/.test(t.url),
     15000
   );
   if (!newTab) {

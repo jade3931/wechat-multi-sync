@@ -562,7 +562,7 @@
         }
         return clipboardFallback(p.markdown, p.html, "未找到「头条文章」入口（可能未开通），内容已复制，请手动打开头条文章粘贴");
       }
-      // phase 2：在头条文章编辑器内填充
+      // phase 2：在头条文章编辑器内填充（编辑器由 background 直连打开）
       const titleOk = setTitle(
         ['textarea[placeholder*="标题"]', 'input[placeholder*="标题"]', "#title"],
         p.title
@@ -573,16 +573,19 @@
       }
       const editor = await waitFor(
         () =>
-          q([
+          qVisible([
             ".ProseMirror[contenteditable='true']",
+            ".ql-editor[contenteditable='true']",
             "div[contenteditable='true']",
-            ".editor-content",
           ]),
-        10000
+        12000
       );
       if (editor) {
-        insertRich(editor, sanitizeRichHtml(p.html), p.markdown);
-        return { ok: true, method: "paste-html", message: titleOk ? "头条文章已填充（请检查封面图）" : "正文已填，标题需手动填写" };
+        const m = await fillRichEditor(editor, sanitizeRichHtml(p.html), p.markdown);
+        if (m) {
+          return { ok: true, method: m, message: titleOk ? "头条文章已填充（请检查封面图）" : "正文已填，标题需手动填写" };
+        }
+        return clipboardFallback(p.markdown, p.html, "头条文章编辑器填充失败，内容已复制，请手动粘贴");
       }
       return clipboardFallback(p.markdown, p.html, "头条文章编辑器未就绪，内容已复制，请手动粘贴");
     },
