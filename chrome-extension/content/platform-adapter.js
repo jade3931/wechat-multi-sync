@@ -109,13 +109,16 @@
 
   // 富文本编辑器（Draft.js / ProseMirror / Quill）的可靠填充：
   // 粘贴 → 校验内容确实写入 → 重试 → execCommand insertHTML 兜底
-  async function fillRichEditor(el, html, plain) {
+  // htmlOnly=true 时只给 text/html：部分编辑器（简书）取粘贴事件时优先读
+  // text/plain，双格式会被它拿到 Markdown 源码原样显示
+  async function fillRichEditor(el, html, plain, htmlOnly) {
     const okLen = Math.min(50, Math.max(20, Math.floor((plain || "").length / 8)));
     const len = () => (el.textContent || "").trim().length;
     for (let i = 0; i < 2; i++) {
       try { el.click(); } catch (e) {}
       el.focus();
-      pasteData(el, html, plain);
+      if (htmlOnly) pasteData(el, html, null);
+      else pasteData(el, html, plain);
       await sleep(1800);
       if (len() >= okLen) return "paste-html";
       await sleep(1200);
@@ -635,15 +638,21 @@
         editor = await waitFor(() => q(EDITOR_SELS), 12000);
       }
       if (editor) {
-        // 双格式粘贴：富文本编辑器取 text/html（正确渲染），
-        // Markdown 编辑器取 text/plain（Markdown 源码），两种模式都不会乱
         let m;
-        if (editor.tagName === "TEXTAREA") {
-          setNativeValue(editor, p.markdown);
-          m = "value";
+        const isMdMode =
+          editor.classList.contains("cm-content") ||
+          !!editor.closest(".CodeMirror") ||
+          editor.tagName === "TEXTAREA";
+        if (isMdMode) {
+          // Markdown 编辑器模式：贴 Markdown 源码
+          m = await fillCodeEditor(editor, p.markdown, EDITOR_SELS);
         } else {
-          pasteData(editor, sanitizeRichHtml(p.html), p.markdown);
-          m = "paste-dual";
+          // 富文本编辑器模式：只贴 HTML（简书取粘贴事件时优先读 text/plain，
+          // 双格式会拿到 Markdown 源码原样显示 ## 和 ```）
+          m = await fillRichEditor(editor, sanitizeRichHtml(p.html), p.markdown, true);
+        }
+        if (!m) {
+          return clipboardFallback(p.markdown, p.html, "简书编辑器填充失败，内容已复制，请手动粘贴");
         }
         const titleOk = setTitle(
           ['textarea[placeholder*="标题"]', 'input[placeholder*="标题"]', "#note-title"],
@@ -653,8 +662,8 @@
           ok: true,
           method: m,
           message: titleOk
-            ? "已自动填充（若简书处于富文本模式，Markdown 会自动渲染为富文本）"
-            : "正文已填，标题需手动填写（默认标题「日期」需手动改）",
+            ? `已自动填充（${isMdMode ? "Markdown 模式" : "富文本模式，格式自动渲染"}）`
+            : `正文已填（${isMdMode ? "Markdown 模式" : "富文本模式"}），标题需手动填写`,
         };
       }
       return clipboardFallback(p.markdown, p.html, "未能打开简书编辑器，内容已复制，请手动新建文章后粘贴");
