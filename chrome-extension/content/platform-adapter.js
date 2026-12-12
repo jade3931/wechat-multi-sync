@@ -129,6 +129,13 @@
     } catch (e) {}
     await sleep(800);
     if (len() >= okLen) return "insertHTML";
+    // 第三级：插入平文本（丢格式保内容）
+    el.focus();
+    try {
+      document.execCommand("insertText", false, plain || html.replace(/<[^>]+>/g, " "));
+    } catch (e) {}
+    await sleep(800);
+    if (len() >= okLen) return "insertText";
     return null;
   }
 
@@ -315,7 +322,7 @@
       .trim();
   }
 
-  // 降级方案：复制到剪贴板 + 浮层提示
+  // 降级方案：复制到剪贴板 + 浮层提示（附编辑器诊断信息，便于定位）
   function clipboardFallback(markdown, html, message) {
     try {
       const items = {};
@@ -327,8 +334,15 @@
     } catch (e) {
       navigator.clipboard.writeText(markdown).catch(() => {});
     }
-    showOverlay(message || "内容已复制到剪贴板，请在编辑器中按 Ctrl+V / Cmd+V 粘贴", 15000);
-    return { ok: true, method: "clipboard", message: message || "已复制到剪贴板，请手动粘贴" };
+    let diag = "";
+    try {
+      const ces = document.querySelectorAll("[contenteditable='true']").length;
+      const iframes = document.querySelectorAll("iframe").length;
+      diag = ces ? `（本 frame 检测到 ${ces} 个编辑区域）` : "（本 frame 无编辑区域" + (iframes ? `，${iframes} 个 iframe）` : "）");
+    } catch (e) {}
+    const msg = message + diag;
+    showOverlay(msg, 15000);
+    return { ok: true, method: "clipboard", message: msg };
   }
 
   function showOverlay(text, ms) {
@@ -700,19 +714,23 @@
           ".ProseMirror[contenteditable='true']",
           ".editor-content[contenteditable='true']",
           'div[contenteditable="true"][data-placeholder*="正文"]',
+          '[contenteditable="true"][data-placeholder*="请输入"]',
+          'div[contenteditable="true"][class*="editor"]',
           "div[contenteditable='true']",
         ]);
-      let editor = await waitFor(findEditor, 6000);
+      let editor = await waitFor(findEditor, 12000);
       if (!editor) {
-        clickByText(["文章"]);
-        await sleep(2500);
-        editor = await waitFor(findEditor, 12000);
+        clickByText(["文章", "写文章"]);
+        await sleep(3000);
+        editor = await waitFor(findEditor, 15000);
       }
       if (editor) {
-        const titleOk = setTitle(
-          ['textarea[placeholder*="标题"]', 'input[placeholder*="标题"]'],
-          p.title
-        );
+        // 标题：input/textarea 都尝试，外加富文本标题占位
+        const titleOk =
+          setTitle(
+            ['textarea[placeholder*="标题"]', 'input[placeholder*="标题"]'],
+            p.title
+          ) || setTitle(['[contenteditable="true"][data-placeholder*="标题"]'], p.title);
         const m = await fillRichEditor(editor, sanitizeRichHtml(p.html), p.markdown);
         if (m) {
           return { ok: true, method: m, message: "富文本已填充（请确认封面与图片上传情况）" };

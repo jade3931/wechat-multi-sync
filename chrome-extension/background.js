@@ -88,20 +88,25 @@ function waitForTab(tabId, timeoutMs) {
 
 async function injectAdapter(tabId) {
   await chrome.scripting.executeScript({
-    target: { tabId },
+    target: { tabId, allFrames: true }, // 编辑器可能渲染在 iframe 里
     files: ["content/platform-adapter.js"],
     world: "ISOLATED",
   });
 }
 
+// 注入到所有 frame 并合并结果：优先取成功填充的 frame，否则取带诊断信息的降级结果
 async function runFillOn(tabId, platformId, payload, phase) {
   const results = await chrome.scripting.executeScript({
-    target: { tabId },
-    func: (id, p, ph) => window.__wms_runFill(id, p, 3, ph),
+    target: { tabId, allFrames: true },
+    func: (id, p, ph) => (window.__wms_runFill ? window.__wms_runFill(id, p, 3, ph) : null),
     args: [platformId, payload, phase || null],
     world: "ISOLATED",
   });
-  return results && results[0] && results[0].result;
+  const rs = (results || []).map((r) => r.result).filter(Boolean);
+  const good = rs.find((r) => r.ok && r.method && r.method !== "clipboard");
+  if (good) return good;
+  const diag = rs.find((r) => r.message && r.message.includes("检测到"));
+  return diag || rs[0] || { ok: false, message: "适配器无返回" };
 }
 
 // 等待出现一个新页签（微博头条文章会开新页签）
