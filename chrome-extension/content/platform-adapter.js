@@ -1016,28 +1016,137 @@
 
     toutiao: async (p) => {
       // 头条号直达文章编辑器 URL；若落到后台首页则点「文章」进入。
-      // 编辑器按 placeholder 定位（正文框 placeholder「请输入正文」，标题框
-      // placeholder「请输入文章标题」）——头条右侧有「创作助手」AI 面板，
-      // 通用 div[contenteditable] 会误中助手聊天框，导致正文消失
-      let editor = await waitFor(() => findBodyEditor("正文", "标题"), 8000);
-      if (!editor) {
+      // 头条编辑器是 ProseMirror，正文 placeholder 不一定挂在属性上，
+      // 按 placeholder 找框曾全部落空（标题正文都为空）。改用「位置序」
+      // 定位（同百家号）：文档序第一个大编辑框=标题，其下面积最大者=正文，
+      // 并排除右侧「创作助手」AI 面板的输入框
+      const findTtFields = () => {
+        const eds = Array.from(
+          document.querySelectorAll("[contenteditable='true']")
+        ).filter((e) => {
+          const r = e.getBoundingClientRect();
+          if (r.width <= 200 || r.height <= 40) return false;
+          const panel = e.closest("[class*='assistant'], [class*='helper'], [class*='panel'], [class*='sidebar']");
+          return !/assistant|助手|sidebar/i.test(String(e.className) + " " + ((panel && panel.className) || ""));
+        });
+        if (!eds.length) return null;
+        const ph = (e) =>
+          e.getAttribute("data-placeholder") ||
+          e.getAttribute("placeholder") ||
+          e.getAttribute("aria-placeholder") ||
+          "";
+        const title = eds.find((e) => ph(e).includes("标题")) || eds[0];
+        const tr = title.getBoundingClientRect();
+        const body = eds
+          .filter((e) => e !== title && e.getBoundingClientRect().top >= tr.top + 20)
+          .sort(
+            (a, b) =>
+              b.getBoundingClientRect().width * b.getBoundingClientRect().height -
+              a.getBoundingClientRect().width * a.getBoundingClientRect().height
+          )[0];
+        return body ? { title, body } : null;
+      };
+      let fields = await waitFor(findTtFields, 8000);
+      if (!fields) {
         clickByText(["文章", "写文章"]);
         await sleep(3000);
-        editor = await waitFor(() => findBodyEditor("正文", "标题"), 15000);
+        fields = await waitFor(findTtFields, 15000);
       }
-      if (editor) {
-        // 标题：contenteditable 标题框（placeholder 含「标题」）优先
-        const titleOk = setTitleSmart(
-          [
-            '[contenteditable="true"][data-placeholder*="标题"]',
-            'textarea[placeholder*="标题"]',
-            'input[placeholder*="标题"]',
-          ],
-          p.title.slice(0, 30)
-        );
-        const m = await fillRichEditor(editor, sanitizeRichHtml(p.html), mdToPlainText(p.markdown));
-        if (m) {
-          return { ok: true, method: m, message: titleOk ? "标题已替换，富文本已填充（请确认封面与图片）" : "正文已填充，标题需手动填写（2~30字）" };
+      if (fields && fields.body) {
+        const { title: titleEl, body: editor } = fields;
+        // 标题：placeholder 含「标题」的框优先（位置序定位失败时走 setTitleSmart）
+        let titleOk = false;
+        try {
+          titleEl.focus();
+          document.execCommand("selectAll", false, null);
+          document.execCommand("insertText", false, p.title.slice(0, 30));
+          await sleep(400);
+          const t = (titleEl.textContent || "").trim();
+          titleOk = t.length >= 2 && t.length <= 32 && t.includes(p.title.slice(0, 6));
+        } catch (e) {}
+        if (!titleOk) {
+          titleOk = setTitleSmart(
+            [
+              '[contenteditable="true"][data-placeholder*="标题"]',
+              'textarea[placeholder*="标题"]',
+              'input[placeholder*="标题"]',
+            ],
+            p.title.slice(0, 30)
+          );
+        }
+
+        // 标题守护：正文粘贴误落标题框时（>35 字）清空重写
+        const guardTitle = async () => {
+          try {
+            const t = (titleEl.textContent || "").trim();
+            if (t.length > 35) {
+              titleEl.focus();
+              document.execCommand("selectAll", false, null);
+              document.execCommand("insertText", false, p.title.slice(0, 30));
+            }
+          } catch (e) {}
+        };
+
+        // 正文填充：粘贴 → beforeinput → insertHTML → insertText，逐级校验
+        const html = sanitizeRichHtml(p.html);
+        const plain = mdToPlainText(p.markdown);
+        const okLen = Math.min(50, Math.max(20, Math.floor(plain.length / 8)));
+        const len = (e) => (e.textContent || "").trim().length;
+        const viaBeforeinput = (el) => {
+          const dt = new DataTransfer();
+          dt.setData("text/html", html);
+          dt.setData("text/plain", plain);
+          el.focus();
+          placeCaret(el);
+          el.dispatchEvent(
+            new InputEvent("beforeinput", {
+              bubbles: true,
+              cancelable: true,
+              inputType: "insertFromPaste",
+              data: plain,
+              dataTransfer: dt,
+            })
+          );
+        };
+        let method = null;
+        for (let round = 0; round < 2 && !method; round++) {
+          // 每轮重新定位（编辑器可能重挂载）
+          const again = findTtFields();
+          const target = (again && again.body) || editor;
+          // 1) 合成粘贴（text/html + text/plain）
+          try {
+            target.click();
+            target.focus();
+            placeCaret(target);
+            pasteData(target, html, plain);
+          } catch (e) {}
+          await sleep(1800);
+          if (len(target) >= okLen) { method = "paste-html"; break; }
+          // 2) beforeinput 事件（ProseMirror 原生监听）
+          try { viaBeforeinput(target); } catch (e) {}
+          await sleep(1200);
+          if (len(target) >= okLen) { method = "beforeinput"; break; }
+          // 3) insertHTML
+          try {
+            target.focus();
+            placeCaret(target);
+            document.execCommand("insertHTML", false, html);
+          } catch (e) {}
+          await sleep(800);
+          if (len(target) >= okLen) { method = "insertHTML"; break; }
+          // 4) insertText 平文本（丢格式保内容）
+          try {
+            target.focus();
+            placeCaret(target);
+            document.execCommand("insertText", false, plain);
+          } catch (e) {}
+          await sleep(800);
+          if (len(target) >= okLen) { method = "insertText"; break; }
+          await sleep(1500);
+        }
+        await guardTitle();
+        if (method) {
+          return { ok: true, method, message: titleOk ? "标题已替换，富文本已填充（请确认封面与图片）" : "正文已填充，标题需手动填写（2~30字）" };
         }
         return clipboardFallback(p.markdown, p.html, "头条编辑器填充失败，内容已复制，请手动粘贴");
       }
