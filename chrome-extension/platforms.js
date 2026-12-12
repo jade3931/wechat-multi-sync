@@ -1,0 +1,61 @@
+// platforms.js — 平台注册表：编辑器入口 URL 与元信息
+// 与 content/platform-adapter.js 中的 fill 逻辑一一对应（key 必须一致）
+
+const PLATFORMS = {
+  csdn: {
+    name: "CSDN",
+    editorUrl: "https://editor.csdn.net/md",
+    mode: "markdown",
+    notes: "自动填标题+Markdown；图片由编辑器粘贴机制处理，失败时自动复制到剪贴板",
+  },
+  juejin: {
+    name: "掘金",
+    editorUrl: "https://juejin.cn/editor/drafts/new",
+    mode: "markdown",
+    notes: "技术社区，非技术类文章建议不勾选",
+  },
+  zhihu: {
+    name: "知乎专栏",
+    editorUrl: "https://zhuanlan.zhihu.com/write",
+    mode: "markdown",
+    notes: "粘贴 Markdown 后知乎自动转富文本",
+  },
+  jianshu: {
+    name: "简书",
+    editorUrl: "https://www.jianshu.com/writer#/",
+    mode: "markdown",
+    notes: "Markdown 编辑器",
+  },
+  toutiao: {
+    name: "今日头条",
+    editorUrl: "https://mp.toutiao.com/profile_v4/graph/publish?page_type=article",
+    mode: "richtext",
+    notes: "头条号后台，需登录态",
+  },
+  baijiahao: {
+    name: "百家号",
+    editorUrl: "https://baijiahao.baidu.com/builder/rc/content?type=graphic",
+    mode: "richtext",
+    notes: "审核最严格，导流内容易拒审",
+  },
+  weibo: {
+    name: "微博",
+    editorUrl: "https://weibo.com",
+    mode: "richtext",
+    notes: "长文走头条文章；不支持时降级为复制短文案",
+  },
+  xiaohongshu: {
+    name: "小红书",
+    editorUrl: "https://creator.xiaohongshu.com/publish/publish",
+    mode: "richtext",
+    notes: "长文需改写 ≤1000 字，本插件复制文案+提示手动配图",
+  },
+  douyin: {
+    name: "抖音",
+    editorUrl: "https://creator.douyin.com/creator-micro/content/publish",
+    mode: "richtext",
+    notes: "图文形态，复制文案+提示手动配图",
+  },
+};
+
+if (typeof module !== "undefined") module.exports = { PLATFORMS };

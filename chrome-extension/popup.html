@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <header>
+    <h1>公众号多平台同步</h1>
+    <span id="ver">v0.1.0</span>
+  </header>
+
+  <section id="extract-area">
+    <div id="extract-status" class="status">正在检测当前页面...</div>
+    <div id="article-info" class="hidden">
+      <div class="a-title" id="a-title"></div>
+      <div class="a-meta" id="a-meta"></div>
+    </div>
+  </section>
+
+  <section id="platform-area">
+    <div class="row actions">
+      <label class="check-all"><input type="checkbox" id="check-all" /> 全选</label>
+      <span class="hint">长文平台适合直接同步；小红书/抖音会截断为 1000 字</span>
+    </div>
+    <div id="platform-list"></div>
+  </section>
+
+  <button id="publish-btn" disabled>一键同步所选平台</button>
+
+  <section id="log-area" class="hidden">
+    <div class="log-title">同步进度</div>
+    <div id="log"></div>
+  </section>
+
+  <footer>
+    未登录的平台请先在浏览器登录对应创作后台；
+    自动填充失败的内容会自动复制到剪贴板。
+  </footer>
+
+  <script src="platforms.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

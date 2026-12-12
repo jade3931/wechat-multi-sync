@@ -1,0 +1,106 @@
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+body {
+  width: 340px;
+  font-family: -apple-system, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  font-size: 13px;
+  color: #1f2937;
+  background: #f8fafc;
+}
+
+header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  padding: 14px 16px 8px;
+}
+header h1 { font-size: 16px; font-weight: 600; }
+#ver { color: #94a3b8; font-size: 11px; }
+
+section { padding: 8px 16px; }
+
+.status { color: #64748b; padding: 6px 0; }
+.status.error { color: #dc2626; }
+.status.ok { color: #16a34a; }
+
+.hidden { display: none; }
+
+#article-info {
+  background: #fff;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+.a-title { font-weight: 600; margin-bottom: 4px; line-height: 1.4; }
+.a-meta { color: #94a3b8; font-size: 12px; }
+
+.row.actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.check-all { display: flex; align-items: center; gap: 4px; font-weight: 600; }
+.hint { color: #94a3b8; font-size: 11px; }
+
+#platform-list {
+  background: #fff;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  overflow: hidden;
+}
+.plat-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid #f1f5f9;
+  cursor: pointer;
+}
+.plat-item:last-child { border-bottom: none; }
+.plat-item input { accent-color: #1890ff; }
+.plat-name { font-weight: 500; min-width: 72px; }
+.plat-note { color: #94a3b8; font-size: 11px; flex: 1; }
+
+#publish-btn {
+  display: block;
+  width: calc(100% - 32px);
+  margin: 10px 16px;
+  padding: 10px;
+  background: #1890ff;
+  color: #fff;
+  border: none;
+  border-radius: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+#publish-btn:disabled { background: #cbd5e1; cursor: not-allowed; }
+#publish-btn:not(:disabled):hover { background: #1677cc; }
+
+.log-title { font-weight: 600; margin-bottom: 6px; }
+#log {
+  background: #fff;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 8px 12px;
+  max-height: 180px;
+  overflow-y: auto;
+}
+.log-line {
+  padding: 3px 0;
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+}
+.log-line .tag { min-width: 60px; font-weight: 500; }
+.log-line.ok .msg { color: #16a34a; }
+.log-line.fail .msg { color: #dc2626; }
+.log-line.run .msg { color: #d97706; }
+
+footer {
+  padding: 10px 16px 14px;
+  color: #94a3b8;
+  font-size: 11px;
+  line-height: 1.6;
+}
