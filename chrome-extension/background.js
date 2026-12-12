@@ -297,6 +297,59 @@ async function mwFillBaijiahao(p) {
 
 const MW_FILLERS = { toutiao: mwFillToutiao, baijiahao: mwFillBaijiahao };
 
+// ---------- CDP 真实键入标题（头条专属兜底） ----------
+// 头条标题 textarea 对 JS 赋值不响应，document.execCommand 在表单域上
+// 基本无效（只对 contenteditable 可靠）——实测唯一可靠的路径是 CDP
+// Input.insertText（走真实输入管线，React onChange 必然触发）。
+const TT_TITLE_TA =
+  `document.querySelector('textarea[placeholder*="文章标题"]') || ` +
+  `document.querySelector('textarea[placeholder*="标题"]')`;
+
+async function cdpTypeTitle(tabId, title) {
+  const target = { tabId };
+  let attached = false;
+  const evalJs = async (expr) => {
+    const res = await chrome.debugger.sendCommand(target, "Runtime.evaluate", {
+      expression: expr,
+      returnByValue: true,
+      awaitPromise: true,
+    });
+    return res && res.result ? res.result.value : null;
+  };
+  try {
+    await chrome.debugger.attach(target, "1.3");
+    attached = true;
+    const state = await evalJs(`(() => {
+      const ta = ${TT_TITLE_TA};
+      if (!ta) return "none";
+      if ((ta.value || "").trim().length >= 2) return "filled";
+      const setter = Object.getOwnPropertyDescriptor(
+        HTMLTextAreaElement.prototype,
+        "value"
+      ).set;
+      setter.call(ta, "");
+      ta.dispatchEvent(new Event("input", { bubbles: true }));
+      ta.focus();
+      return "empty";
+    })()`);
+    if (state !== "empty") return state === "filled"; // 已有标题或找不到框
+    await new Promise((r) => setTimeout(r, 300));
+    await chrome.debugger.sendCommand(target, "Input.insertText", {
+      text: String(title || "").slice(0, 30),
+    });
+    await new Promise((r) => setTimeout(r, 500));
+    return !!(await evalJs(
+      `(() => { const ta = ${TT_TITLE_TA}; return !!(ta && (ta.value || "").trim().length >= 2); })()`
+    ));
+  } catch (e) {
+    return false;
+  } finally {
+    if (attached) {
+      try { await chrome.debugger.detach(target); } catch (e) {}
+    }
+  }
+}
+
 // 在主世界执行填充函数（序列化函数体 → Runtime.evaluate）
 async function fillInMainWorld(tabId, fillFn, payload) {
   const target = { tabId };
@@ -337,7 +390,18 @@ async function publishToPlatform(platformId, payload) {
         .sendMessage({ type: "progress", stage: "fill", message: "常规填充未生效，自动改用主世界填充..." })
         .catch(() => {});
       const mw = await fillInMainWorld(tab.id, MW_FILLERS[platformId], payload);
-      if (mw) return mw;
+      if (mw) r = mw;
+    }
+    // 头条标题最终兜底：无论前面哪条路径，只要标题框还是空的，
+    // 就用 CDP Input.insertText 真实键入（textarea 对 JS 赋值/execCommand 不响应）
+    if (platformId === "toutiao") {
+      const titleOk = await cdpTypeTitle(tab.id, payload.title);
+      if (r) {
+        r.message =
+          (titleOk ? "标题已写入" : "标题未写入，需手动补（2~30字）") +
+          "；" +
+          (r.message || "");
+      }
     }
     return r || { ok: false, message: "适配器无返回" };
   } catch (e) {

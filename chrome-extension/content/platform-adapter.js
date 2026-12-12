@@ -1480,7 +1480,7 @@
 
   // ---------- 运行入口 ----------
   // 适配器版本号：附在每条结果消息里，用于确认页面运行的是哪一版代码
-  const ADAPTER_VERSION = "0.4.8";
+  const ADAPTER_VERSION = "0.4.9";
 
   async function runFill(platformId, payload, retries, phase) {
     retries = retries || 3;
