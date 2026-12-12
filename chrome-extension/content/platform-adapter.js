@@ -436,7 +436,16 @@
     const el = q(candidates);
     if (!el) return false;
     if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") setNativeValue(el, title);
-    else pasteData(el, null, title);
+    else {
+      // contenteditable 标题框（百家号）：先全选替换，防止追加在旧内容后
+      el.focus();
+      try {
+        document.execCommand("selectAll", false, null);
+        document.execCommand("insertText", false, title);
+      } catch (e) {
+        pasteData(el, null, title);
+      }
+    }
     return true;
   }
 
@@ -695,6 +704,81 @@
     });
   }
 
+  // 百家号/头条通用：按 placeholder 定位正文编辑框，绝不误中标题框或右侧 AI 助手面板。
+  // 两家的标题都是 contenteditable div，通用 div[contenteditable] 会抢先匹配错元素
+  function findBodyEditor(hint, excludeHint) {
+    const eds = Array.from(
+      document.querySelectorAll("[contenteditable='true']")
+    ).filter((e) => {
+      const r = e.getBoundingClientRect();
+      return r.width > 200 && r.height > 60;
+    });
+    const ph = (e) =>
+      (e.getAttribute("data-placeholder") ||
+        e.getAttribute("placeholder") ||
+        e.getAttribute("data-placeholder2") ||
+        "");
+    // 1) placeholder 明确含提示词（如「正文」）
+    if (hint) {
+      const byPh = eds.find((e) => ph(e).includes(hint));
+      if (byPh) return byPh;
+    }
+    // 2) 排除标题框/助手面板后取面积最大的编辑区
+    const rest = eds.filter(
+      (e) =>
+        (!excludeHint || !ph(e).includes(excludeHint)) &&
+        !/助手|assistant|AI|ai-creator/i.test(e.className + " " + (e.closest("[class*='assistant'], [class*='helper'], [class*='panel']") || {}).className || "")
+    );
+    const body = rest.sort(
+      (a, b) =>
+        b.getBoundingClientRect().width * b.getBoundingClientRect().height -
+        a.getBoundingClientRect().width * a.getBoundingClientRect().height
+    )[0];
+    return body || null;
+  }
+
+  // 百家号：上传图片（编辑器插图入口 + 封面入口都试）
+  async function bjhUploadImages(p, imgs) {
+    // 入口 1：DOM 里的隐藏 file input
+    let fileInput = await waitFor(
+      () => q(['input[type="file"][accept*="image"]', 'input[type="file"]']),
+      4000
+    );
+    // 入口 2：点工具栏图片图标（无文字的 svg 图标按钮，按 title/aria-label/类名找）
+    if (!fileInput) {
+      const icon = Array.from(
+        document.querySelectorAll("[title], [aria-label], button, .tool-item, [class*='tool']")
+      ).find((e) => {
+        const t = ((e.getAttribute("title") || "") + (e.getAttribute("aria-label") || "") + e.className).toLowerCase();
+        return t.includes("图片") || t.includes("image") || t.includes("tuji") || t.includes("insert");
+      });
+      if (icon) {
+        realClick(icon);
+        fileInput = await waitFor(() => q('input[type="file"][accept*="image"]'), 4000);
+      }
+    }
+    let uploaded = 0;
+    if (fileInput) {
+      uploaded = await uploadImages(fileInput, imgs, 18);
+      await sleep(4000);
+      if (uploaded > 0) return uploaded;
+    }
+    // 入口 3：封面区「选择封面」（至少保证封面是设计好的标题图）
+    try {
+      const coverBtn = Array.from(document.querySelectorAll("div, span, button"))
+        .find((e) => e.children.length === 0 && (e.textContent || "").trim() === "选择封面");
+      if (coverBtn) {
+        realClick(coverBtn.closest("div, label, button") || coverBtn);
+        const coverInput = await waitFor(() => q('input[type="file"][accept*="image"]'), 4000);
+        if (coverInput) {
+          uploaded = await uploadImages(coverInput, [imgs[0]], 1);
+          await sleep(2000);
+        }
+      }
+    } catch (e) { /* 封面选填 */ }
+    return uploaded;
+  }
+
   // ---------- 各平台适配器 ----------
   // payload: { title, markdown, html, imageData([dataURL]), imagesCount }
 
@@ -843,33 +927,29 @@
     },
 
     toutiao: async (p) => {
-      // 头条号直达文章编辑器 URL；若落到后台首页则点「文章」进入
-      const findEditor = () =>
-        qVisible([
-          ".ProseMirror[contenteditable='true']",
-          ".public-DraftEditor-content[contenteditable='true']",
-          ".editor-content[contenteditable='true']",
-          'div[contenteditable="true"][data-placeholder*="正文"]',
-          '[contenteditable="true"][data-placeholder*="请输入"]',
-          'div[contenteditable="true"][class*="editor"]',
-          "div[contenteditable='true']",
-        ]);
-      let editor = await waitFor(findEditor, 12000);
+      // 头条号直达文章编辑器 URL；若落到后台首页则点「文章」进入。
+      // 编辑器按 placeholder 定位（正文框 placeholder「请输入正文」，标题框
+      // placeholder「请输入文章标题」）——头条右侧有「创作助手」AI 面板，
+      // 通用 div[contenteditable] 会误中助手聊天框，导致正文消失
+      let editor = await waitFor(() => findBodyEditor("正文", "标题"), 8000);
       if (!editor) {
         clickByText(["文章", "写文章"]);
         await sleep(3000);
-        editor = await waitFor(findEditor, 15000);
+        editor = await waitFor(() => findBodyEditor("正文", "标题"), 15000);
       }
       if (editor) {
-        // 标题：input/textarea 都尝试，外加富文本标题占位
-        const titleOk =
-          setTitle(
-            ['textarea[placeholder*="标题"]', 'input[placeholder*="标题"]'],
-            p.title
-          ) || setTitle(['[contenteditable="true"][data-placeholder*="标题"]'], p.title);
+        // 标题：contenteditable 标题框（placeholder 含「标题」）优先
+        const titleOk = setTitleSmart(
+          [
+            '[contenteditable="true"][data-placeholder*="标题"]',
+            'textarea[placeholder*="标题"]',
+            'input[placeholder*="标题"]',
+          ],
+          p.title.slice(0, 30)
+        );
         const m = await fillRichEditor(editor, sanitizeRichHtml(p.html), mdToPlainText(p.markdown));
         if (m) {
-          return { ok: true, method: m, message: "富文本已填充（请确认封面与图片上传情况）" };
+          return { ok: true, method: m, message: titleOk ? "标题已替换，富文本已填充（请确认封面与图片）" : "正文已填充，标题需手动填写（2~30字）" };
         }
         return clipboardFallback(p.markdown, p.html, "头条编辑器填充失败，内容已复制，请手动粘贴");
       }
@@ -878,26 +958,23 @@
 
     baijiahao: async (p) => {
       // 百家号已直连图文编辑器 URL；若落到管理页则点「发布作品→发布图文」兜底
-      const findEditor = () =>
-        qVisible([
-          ".editor-content[contenteditable='true']",
-          ".ql-editor[contenteditable='true']",
-          ".ProseMirror[contenteditable='true']",
-          'div[contenteditable="true"][data-placeholder*="请输入正文"]',
-          "div[contenteditable='true']",
-        ]);
-      let editor = await waitFor(findEditor, 6000);
+      let editor = await waitFor(() => findBodyEditor("正文", "标题"), 6000);
       if (!editor) {
         clickByText(["发布作品"]);
         await sleep(2000);
         clickByText(["发布图文"]);
         await sleep(1500);
-        editor = await waitFor(findEditor, 15000);
+        editor = await waitFor(() => findBodyEditor("正文", "标题"), 15000);
       }
       if (editor) {
-        // 标题只放标题本身（百家号上限 40 字），绝不放正文
-        const titleOk = setTitle(
-          ['input[placeholder*="标题"]', "#title", 'textarea[placeholder*="标题"]'],
+        // 标题只放标题本身（≤40 字，64 上限内）：候选含 contenteditable 标题框
+        const titleOk = setTitleSmart(
+          [
+            '[contenteditable="true"][data-placeholder*="标题"]',
+            'input[placeholder*="标题"]',
+            "#title",
+            'textarea[placeholder*="标题"]',
+          ],
           p.title.slice(0, 40)
         );
 
@@ -906,39 +983,31 @@
         const pages = await generateArticleImages(p.title, plain, 17);
         const imgs = [await generateCoverImage(p.title), ...pages];
 
-        // 先填短导语（纯文本，不带 md 符号）
+        // 先填短导语到正文框，并校验确实写入了正文（而非标题）
         const lead =
           plain.slice(0, 200) +
           (plain.length > 200 ? "……\n\n📄 完整内容已整理成图片，往下看 👇" : "");
-        try {
-          editor.focus();
-          placeCaret(editor);
-          pasteData(editor, null, lead);
+        let leadOk = false;
+        for (let i = 0; i < 2 && !leadOk; i++) {
+          try {
+            editor = findBodyEditor("正文", "标题") || editor;
+            editor.focus();
+            placeCaret(editor);
+            pasteData(editor, null, lead);
+          } catch (e) {}
           await sleep(1200);
-        } catch (e) {}
+          leadOk = (editor.textContent || "").includes("完整内容已整理成图片") ||
+            (editor.textContent || "").length > 80;
+        }
 
-        // 上传长图：找编辑器图片上传入口
-        let fileInput = await waitFor(
-          () => q(['input[type="file"][accept*="image"]']),
-          4000
-        );
-        if (!fileInput) {
-          // 没有现成 input 时点工具栏「图片」按钮唤出
-          clickByText(["图片", "插入图片"]);
-          await sleep(1500);
-          fileInput = await waitFor(() => q('input[type="file"][accept*="image"]'), 5000);
-        }
-        let uploaded = 0;
-        if (fileInput) {
-          uploaded = await uploadImages(fileInput, imgs, 18);
-          await sleep(4000);
-        }
+        // 上传长图（编辑器插图入口 → 封面入口逐级尝试）
+        const uploaded = await bjhUploadImages(p, imgs);
 
         if (uploaded > 0) {
           return {
             ok: true,
             method: "bjh-longimage",
-            message: `已填充：标题(≤40字) + 短导语 + ${uploaded} 张图（封面 + ${pages.length} 页全文长图），发布前请预览确认`,
+            message: `已填充：标题${titleOk ? "已替换" : "需手动改"} + 导语${leadOk ? "" : "未写入,"}+ ${uploaded} 张图（封面 + ${pages.length} 页全文长图），发布前请预览确认`,
           };
         }
 
