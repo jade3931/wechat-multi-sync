@@ -414,16 +414,20 @@
     ));
   }
 
-  // 把长文本渲染成分页长图（1080x1440 白底排版），返回 dataURL 数组。
-  // 小红书 1000 字装不下长文，全文转图片展示。
+  // 把长文本渲染成分页长图（1080x1440 白底双栏排版），返回 dataURL 数组。
+  // 双栏小字号：每页约 750 字，17 页可承载约 12000 字，长文不再截断
   async function generateArticleImages(title, text, maxPages = 17) {
-    const W = 1080, H = 1440, margin = 90, fs = 40, lh = 66;
+    const W = 1080, H = 1440, margin = 70, colGap = 50;
+    const fs = 30, lh = 46, headerH = 90;
+    const colW = (W - margin * 2 - colGap) / 2;
+    const linesPerCol = Math.floor((H - margin * 2 - headerH) / lh);
+    const perPage = linesPerCol * 2;
     const canvas = document.createElement("canvas");
     canvas.width = W;
     canvas.height = H;
     const ctx = canvas.getContext("2d");
     ctx.textBaseline = "top";
-    // 预排版：段落按宽度硬换行，段间留空行
+    // 预排版：段落按栏宽硬换行，段间留空行
     ctx.font = `${fs}px "PingFang SC","Microsoft YaHei",sans-serif`;
     const lines = [];
     for (const para of text.split("\n")) {
@@ -433,7 +437,7 @@
       }
       let line = "";
       for (const ch of para) {
-        if (ctx.measureText(line + ch).width > W - margin * 2) {
+        if (ctx.measureText(line + ch).width > colW) {
           lines.push(line);
           line = ch;
         } else {
@@ -443,7 +447,6 @@
       if (line) lines.push(line);
       lines.push(""); // 段间距
     }
-    const perPage = Math.floor((H - margin * 2 - 100) / lh);
     const totalPages = Math.min(maxPages, Math.max(1, Math.ceil(lines.length / perPage)));
     const imgs = [];
     for (let pg = 0; pg < totalPages; pg++) {
@@ -451,28 +454,34 @@
       ctx.fillRect(0, 0, W, H);
       // 顶部品牌条 + 小标题
       ctx.fillStyle = "#ff2442";
-      ctx.fillRect(0, 0, W, 10);
+      ctx.fillRect(0, 0, W, 8);
       ctx.fillStyle = "#888888";
-      ctx.font = `30px "PingFang SC",sans-serif`;
+      ctx.font = `26px "PingFang SC",sans-serif`;
       let head = title;
-      while (head && ctx.measureText(head + "…").width > W - margin * 2 - 80) {
+      while (head && ctx.measureText(head + "…").width > W - margin * 2) {
         head = head.slice(0, -1);
       }
-      ctx.fillText((pg > 0 ? "…" : "") + head, margin, margin - 50);
-      // 正文行
+      ctx.fillText((pg > 0 ? "…" : "") + head, margin, 34);
+      // 正文双栏
       ctx.fillStyle = "#222222";
       ctx.font = `${fs}px "PingFang SC","Microsoft YaHei",sans-serif`;
       const start = pg * perPage;
-      const end = Math.min(lines.length, start + perPage);
-      let y = margin + 40;
-      for (let i = start; i < end; i++) {
-        if (lines[i]) ctx.fillText(lines[i], margin, y);
-        y += lh;
+      for (let col = 0; col < 2; col++) {
+        const x = margin + col * (colW + colGap);
+        let y = margin + headerH;
+        for (let i = 0; i < linesPerCol; i++) {
+          const idx = start + col * linesPerCol + i;
+          if (idx >= lines.length || idx >= start + perPage) break;
+          if (lines[idx]) ctx.fillText(lines[idx], x, y);
+          y += lh;
+        }
       }
       // 页码
       ctx.fillStyle = "#bbbbbb";
-      ctx.font = `28px "PingFang SC",sans-serif`;
-      ctx.fillText(`${pg + 1}/${totalPages}`, W - margin - 60, H - 60);
+      ctx.font = `24px "PingFang SC",sans-serif`;
+      ctx.textAlign = "center";
+      ctx.fillText(`${pg + 1}/${totalPages}`, W / 2, H - 50);
+      ctx.textAlign = "left";
       imgs.push(
         await new Promise((resolve) =>
           canvas.toBlob(
@@ -864,8 +873,8 @@
       await sleep(2000);
 
       const plain = mdToPlainText(p.markdown);
-      // 图片策略：① 标题封面图 ② 全文长图（自动分页，完整承载正文）③ 文章原图补位
-      const contentPages = await generateArticleImages(p.title, plain, 16);
+      // 图片策略：① 标题封面图 ② 全文长图（双栏排版，最多17页 ≈ 12000字）③ 文章原图补位
+      const contentPages = await generateArticleImages(p.title, plain, 17);
       const imgs = [await generateCoverImage(p.title), ...contentPages];
       if (imgs.length < 18 && p.imageData && p.imageData.length) {
         imgs.push(...p.imageData.slice(0, Math.min(3, 18 - imgs.length)));
