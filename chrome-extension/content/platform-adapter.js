@@ -1160,15 +1160,23 @@
       // 按「面积最大」选框曾误把标题框当正文（全文灌进标题 4730/64）。
       // 改用「位置序」定位：文档序第一个大编辑框=标题，标题下方面积最大者=正文
       const findBjhFields = () => {
-        const eds = Array.from(
-          document.querySelectorAll("[contenteditable='true']")
-        ).filter((e) => {
-          const r = e.getBoundingClientRect();
-          if (r.width <= 200 || r.height <= 40) return false;
-          // 排除右侧 AI 助手面板里的输入框
-          const panel = e.closest("[class*='assistant'], [class*='helper'], [class*='panel']");
-          return !/assistant|助手|ai-creator/i.test(String(e.className) + " " + ((panel && panel.className) || ""));
-        });
+        const collect = (doc) =>
+          Array.from(doc.querySelectorAll("[contenteditable='true']")).filter((e) => {
+            const r = e.getBoundingClientRect();
+            if (r.width <= 200 || r.height <= 40) return false;
+            const panel = e.closest("[class*='assistant'], [class*='helper'], [class*='panel']");
+            return !/assistant|助手|ai-creator/i.test(String(e.className) + " " + ((panel && panel.className) || ""));
+          });
+        let eds = collect(document);
+        // 正文可能藏在同源 iframe 里：顶层文档找不到第二个编辑框时去 iframe 找
+        if (eds.length <= 1) {
+          for (const f of document.querySelectorAll("iframe")) {
+            try {
+              const inner = collect(f.contentDocument);
+              if (inner.length) eds = eds.concat(inner);
+            } catch (e) { /* 跨域 iframe 忽略 */ }
+          }
+        }
         if (!eds.length) return null;
         const ph = (e) =>
           e.getAttribute("data-placeholder") ||
@@ -1177,13 +1185,14 @@
           "";
         const title = eds.find((e) => ph(e).includes("标题")) || eds[0];
         const tr = title.getBoundingClientRect();
-        const body = eds
+        const below = eds
           .filter((e) => e !== title && e.getBoundingClientRect().top >= tr.top + 20)
           .sort(
             (a, b) =>
               b.getBoundingClientRect().width * b.getBoundingClientRect().height -
               a.getBoundingClientRect().width * a.getBoundingClientRect().height
-          )[0];
+          );
+        const body = below[0] || null;
         return body ? { title, body } : null;
       };
       let fields = await waitFor(findBjhFields, 6000);
@@ -1205,6 +1214,26 @@
               document.execCommand("selectAll", false, null);
               document.execCommand("insertText", false, p.title.slice(0, 40));
               await sleep(300);
+            }
+          } catch (e) {}
+        };
+        // 终极自愈：无论内容因什么原因落错框（标题超长且正文为空），
+        // 都强制纠正——把导语搬进正文框，标题框重写真标题
+        const repairBjh = async () => {
+          try {
+            const t = (titleEl.textContent || "").trim();
+            const b = (editor.textContent || "").trim();
+            if (t.length > 45) {
+              if (b.length < 50) {
+                editor.focus();
+                placeCaret(editor);
+                document.execCommand("insertText", false, t.slice(0, 200));
+                await sleep(400);
+              }
+              titleEl.focus();
+              document.execCommand("selectAll", false, null);
+              document.execCommand("insertText", false, p.title.slice(0, 40));
+              await sleep(400);
             }
           } catch (e) {}
         };
@@ -1250,8 +1279,8 @@
         // 上传长图（编辑器插图入口 → 封面入口逐级尝试）
         const uploaded = await bjhUploadImages(p, imgs);
 
+        await repairBjh();
         if (uploaded > 0) {
-          await guardTitle();
           return {
             ok: true,
             method: "bjh-longimage",
@@ -1266,7 +1295,7 @@
           mdToPlainText(p.markdown),
           true
         );
-        await guardTitle();
+        await repairBjh();
         if (m) {
           return { ok: true, method: m, message: "富文本已填充（百家号审核严格，发布前检查导流内容）" };
         }
