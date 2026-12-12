@@ -797,12 +797,54 @@
         editor = await waitFor(findEditor, 15000);
       }
       if (editor) {
+        // 标题只放标题本身（百家号上限 40 字），绝不放正文
         const titleOk = setTitle(
           ['input[placeholder*="标题"]', "#title", 'textarea[placeholder*="标题"]'],
-          p.title
+          p.title.slice(0, 40)
         );
-        // 百家号编辑器取粘贴事件时优先读 text/plain（实测双格式会拿到
-        // Markdown 源码且换行被压成空格），所以只贴 HTML
+
+        // 小红书同款效果：短导语 + 全文长图（封面 + 分页长图）
+        const plain = mdToPlainText(p.markdown);
+        const pages = await generateArticleImages(p.title, plain, 17);
+        const imgs = [await generateCoverImage(p.title), ...pages];
+
+        // 先填短导语（纯文本，不带 md 符号）
+        const lead =
+          plain.slice(0, 200) +
+          (plain.length > 200 ? "……\n\n📄 完整内容已整理成图片，往下看 👇" : "");
+        try {
+          editor.focus();
+          placeCaret(editor);
+          pasteData(editor, null, lead);
+          await sleep(1200);
+        } catch (e) {}
+
+        // 上传长图：找编辑器图片上传入口
+        let fileInput = await waitFor(
+          () => q(['input[type="file"][accept*="image"]']),
+          4000
+        );
+        if (!fileInput) {
+          // 没有现成 input 时点工具栏「图片」按钮唤出
+          clickByText(["图片", "插入图片"]);
+          await sleep(1500);
+          fileInput = await waitFor(() => q('input[type="file"][accept*="image"]'), 5000);
+        }
+        let uploaded = 0;
+        if (fileInput) {
+          uploaded = await uploadImages(fileInput, imgs, 18);
+          await sleep(4000);
+        }
+
+        if (uploaded > 0) {
+          return {
+            ok: true,
+            method: "bjh-longimage",
+            message: `已填充：标题(≤40字) + 短导语 + ${uploaded} 张图（封面 + ${pages.length} 页全文长图），发布前请预览确认`,
+          };
+        }
+
+        // 图片上传不可用：退回富文本填充（只贴 HTML，不带 md 符号）
         const m = await fillRichEditor(
           editor,
           sanitizeRichHtml(p.html),
