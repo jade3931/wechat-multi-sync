@@ -53,8 +53,8 @@ const PLATFORMS = {
   douyin: {
     name: "抖音",
     editorUrl: "https://creator.douyin.com/creator-micro/content/publish",
-    mode: "richtext",
-    notes: "图文形态，复制文案+提示手动配图",
+    mode: "graphic",
+    notes: "封面+全文长图自动串成短视频上传（页签会切到前台）；视频不可用时降级图文",
   },
 };
 

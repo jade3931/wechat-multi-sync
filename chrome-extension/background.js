@@ -167,7 +167,11 @@ async function publishToPlatform(platformId, payload) {
   const platform = PLATFORMS[platformId];
   if (!platform) return { ok: false, message: "未知平台" };
   if (platformId === "weibo") return publishWeibo(payload);
-  const tab = await chrome.tabs.create({ url: platform.editorUrl, active: false });
+  // 抖音需要前台页签：视频录制依赖计时器，后台页签会被 Chrome 节流
+  const tab = await chrome.tabs.create({
+    url: platform.editorUrl,
+    active: platformId === "douyin",
+  });
   try {
     await waitForTab(tab.id, 30000);
     await new Promise((r) => setTimeout(r, 3000)); // SPA 渲染余量

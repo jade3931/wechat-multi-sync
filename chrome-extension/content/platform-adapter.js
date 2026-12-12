@@ -450,6 +450,86 @@
     return imgs;
   }
 
+  // 图片序列 → 短视频（webm）：每图约 2.5 秒，带淡入淡出。返回 dataURL
+  // 注意：需要页签在前台（background 对抖音页签 active:true），否则定时器被节流
+  async function imagesToVideo(dataUrls, secPerImage = 2.5) {
+    if (typeof MediaRecorder === "undefined") return null;
+    const imgs = [];
+    for (const d of (dataUrls || []).slice(0, 10)) {
+      try {
+        imgs.push(
+          await new Promise((res, rej) => {
+            const im = new Image();
+            im.onload = () => res(im);
+            im.onerror = rej;
+            im.src = d;
+          })
+        );
+      } catch (e) { /* 跳过加载失败图片 */ }
+    }
+    if (imgs.length < 1) return null;
+
+    const W = 1080, H = 1440;
+    const canvas = document.createElement("canvas");
+    canvas.width = W;
+    canvas.height = H;
+    const ctx = canvas.getContext("2d");
+    const drawCover = (img, alpha = 1) => {
+      const r = Math.max(W / img.width, H / img.height);
+      const w = img.width * r, h = img.height * r;
+      ctx.save();
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = "#000";
+      ctx.fillRect(0, 0, W, H);
+      ctx.globalAlpha = alpha;
+      ctx.drawImage(img, (W - w) / 2, (H - h) / 2, w, h);
+      ctx.restore();
+    };
+    drawCover(imgs[0], 1);
+
+    const stream = canvas.captureStream(30);
+    const mime = MediaRecorder.isTypeSupported("video/webm;codecs=vp9")
+      ? "video/webm;codecs=vp9"
+      : "video/webm";
+    const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 4000000 });
+    const chunks = [];
+    rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
+    const stopped = new Promise((res) => { rec.onstop = res; });
+    rec.start();
+
+    const hold = (ms) => new Promise((r) => setTimeout(r, ms));
+    for (let i = 0; i < imgs.length; i++) {
+      const seg = secPerImage * 1000;
+      for (let t = 1; t <= 6; t++) { // 淡入
+        drawCover(imgs[i], t / 6);
+        await hold((seg * 0.15) / 6);
+      }
+      await hold(seg * 0.7); // 静置
+      if (i < imgs.length - 1) {
+        for (let t = 1; t <= 6; t++) { // 交叉淡出
+          drawCover(imgs[i], 1);
+          ctx.globalAlpha = t / 6;
+          const nx = imgs[i + 1];
+          const r = Math.max(W / nx.width, H / nx.height);
+          ctx.drawImage(nx, (W - nx.width * r) / 2, (H - nx.height * r) / 2, nx.width * r, nx.height * r);
+          ctx.globalAlpha = 1;
+          await hold((seg * 0.15) / 6);
+        }
+      } else {
+        await hold(seg * 0.15);
+      }
+    }
+    rec.stop();
+    await stopped;
+    const blob = new Blob(chunks, { type: "video/webm" });
+    if (blob.size < 10000) return null; // 录制异常
+    return await new Promise((res) => {
+      const fr = new FileReader();
+      fr.onload = () => res(fr.result);
+      fr.readAsDataURL(blob);
+    });
+  }
+
   // ---------- 各平台适配器 ----------
   // payload: { title, markdown, html, imageData([dataURL]), imagesCount }
 
@@ -743,23 +823,74 @@
       };
     },
 
-    // ---------- 抖音：图文形态 + 自动传图 ----------
+    // ---------- 抖音：封面 + 全文长图 → 串联成短视频上传；失败降级图文 ----------
     douyin: async (p) => {
-      // 点「图文」页签（默认是视频）
+      const plain = mdToPlainText(p.markdown);
+      // 画面：设计好的标题封面 + 全文长图（最多 9 页）
+      const pages = await generateArticleImages(p.title, plain, 9);
+      const imgs = [await generateCoverImage(p.title), ...pages];
+
+      // 视频入口（默认页签即「上传视频」）
+      clickByText(["上传视频"]);
+      await sleep(2000);
+      const videoInput = await waitFor(
+        () => q(['input[type="file"][accept*="video"]']),
+        6000
+      );
+
+      let videoDataURL = null;
+      try {
+        videoDataURL = await imagesToVideo(imgs, 2.5);
+      } catch (e) { /* 录制失败走图文降级 */ }
+
+      if (videoDataURL && videoInput) {
+        const n = await uploadImages(videoInput, [videoDataURL], 1);
+        if (n) {
+          await sleep(10000); // 等视频转码处理
+          // 精简文案：摘要 ≤300 字
+          const caption =
+            p.title.slice(0, 20) +
+            "\n" +
+            plain.slice(0, 280) +
+            (plain.length > 280 ? "……" : "") +
+            "\n\n🎬 完整内容做成了视频，看完记得点赞收藏 👍";
+          const desc = await waitFor(
+            () =>
+              q([
+                'div[contenteditable="true"][data-placeholder*="描述"]',
+                ".ql-editor[contenteditable='true']",
+                'textarea[placeholder*="描述"]',
+                'div[contenteditable="true"]',
+              ]),
+            10000
+          );
+          let filled = false;
+          if (desc) {
+            filled = insertPlainText(desc, caption) || pasteData(desc, null, caption);
+          }
+          return {
+            ok: true,
+            method: "douyin-video",
+            message: `短视频已上传（${imgs.length} 个画面串成，约 ${Math.round(imgs.length * 2.5)} 秒，首帧为封面），文案已简化${filled ? "并填充" : ""}，请确认后手动点击发布`,
+          };
+        }
+      }
+
+      // 降级：图文模式（封面 + 长图，不发视频）
       clickByText(["图文"]);
       await sleep(2000);
-      // 上传图片（自动生成的封面图 + 正文配图，前 10 张）
       const fileInput = await waitFor(
         () => q(['input[type="file"][accept*="image"]', 'input[type="file"]']),
         10000
       );
       let uploaded = 0;
-      if (fileInput && p.imageData && p.imageData.length) {
-        uploaded = await uploadImages(fileInput, p.imageData);
-        await sleep(3000); // 等待图片处理
+      if (fileInput) {
+        uploaded = await uploadImages(fileInput, imgs, 18);
+        await sleep(4000);
       }
-      // 填作品描述（纯文本，≤1000 字）
-      const caption = mdToPlainText(p.markdown).slice(0, 950);
+      const caption =
+        plain.slice(0, 300) +
+        (plain.length > 300 ? "……\n\n📖 完整内容在图片里，左滑阅读 👉" : "");
       const desc = await waitFor(
         () =>
           q([
@@ -770,18 +901,18 @@
           ]),
         8000
       );
-      let filled = false;
+      let filled2 = false;
       if (desc) {
-        filled = insertPlainText(desc, caption) || pasteData(desc, null, caption);
+        filled2 = insertPlainText(desc, caption) || pasteData(desc, null, caption);
       }
-      if (uploaded || filled) {
+      if (uploaded || filled2) {
         return {
           ok: true,
           method: "douyin-graphic",
-          message: `图文模式：已上传 ${uploaded} 张图（首图为封面）${filled ? "，描述已填" : "，描述需手动填"}`,
+          message: `视频生成不可用，已降级图文：上传 ${uploaded} 张图（首图即封面），文案已简化${filled2 ? "填充" : ""}`,
         };
       }
-      return clipboardFallback(caption, null, "未能进入抖音图文编辑器，文案已复制，请手动操作");
+      return clipboardFallback(caption, null, "未能进入抖音发布页，文案已复制，请手动操作");
     },
   };
 
