@@ -1166,7 +1166,7 @@ async function cdpFillFrames(tabId, kind, payload) {
 // 「内容填好了还报错」）。等几秒再跨 frame 读实际字数，达标直接改判成功。
 // 扫描范围：主文档 + 同源 iframe 递归（contentDocument 可达时）+ OOPIF 独立 target
 const CDPF_VERIFY_EXPR = `(function(){
-  var out = 0, where = "";
+  var out = 0, where = "", list = [], ifr = [];
   function scan(doc, depth, tag){
     if (!doc || depth > 4) return;
     try {
@@ -1175,19 +1175,31 @@ const CDPF_VERIFY_EXPR = `(function(){
         var e = es[i];
         var ph = (e.getAttribute && (e.getAttribute("placeholder") || "")) || "";
         var cls = String(e.className || "");
+        var t = (e.value !== undefined && e.value !== null ? e.value : e.textContent) || "";
+        var r = e.getBoundingClientRect();
+        // 诊断清单：所有可见编辑区（标题框也列出并标注，便于人工判读）
+        if (r.width > 0 && list.length < 4) {
+          var isTitle = (e.tagName === "TEXTAREA" || e.tagName === "INPUT") && /标题|title/i.test(ph + " " + cls);
+          list.push((isTitle ? "[标题框]" : "") + e.tagName + "." + cls.slice(0, 24) + "@" + Math.round(r.width) + "x" + Math.round(r.height) + "#" + t.length);
+        }
         // 标题框（textarea/input 且 placeholder/类名含标题）不算正文证据
         if ((e.tagName === "TEXTAREA" || e.tagName === "INPUT") && /标题|title/i.test(ph + " " + cls)) continue;
-        var t = (e.value !== undefined && e.value !== null ? e.value : e.textContent) || "";
         if (t.length > out){ out = t.length; where = tag + " " + e.tagName + "." + cls.slice(0, 40); }
       }
       var fs = doc.querySelectorAll("iframe");
       for (var j = 0; j < fs.length; j++){
-        try { if (fs[j].contentDocument) scan(fs[j].contentDocument, depth + 1, tag + ">iframe"); } catch (e2) {}
+        try {
+          if (ifr.length < 3) {
+            var s = fs[j].getAttribute("src") || "";
+            ifr.push(s ? s.slice(0, 60) : (fs[j].hasAttribute("srcdoc") ? "(srcdoc)" : "(no src)"));
+          }
+          if (fs[j].contentDocument) scan(fs[j].contentDocument, depth + 1, tag + ">iframe");
+        } catch (e2) { /* 跨域 iframe：contentDocument 不可达，仅记录地址 */ }
       }
     } catch (e3) {}
   }
   scan(document, 0, "main");
-  return { maxLen: out, where: where };
+  return { maxLen: out, where: where, list: list, iframes: ifr };
 })()`;
 
 async function cdpVerifyFilled(tabId, minLen) {
@@ -1243,7 +1255,14 @@ async function cdpVerifyFilled(tabId, minLen) {
     } catch (e) {}
   };
   try {
-    if (!(await usable(mainTarget))) return null;
+    // v0.8.8：附加失败重试一次并自报原因——此前附加失败静默返回 null，
+    // 终判复核的追加诊断凭空消失（实测截图），无从判断页面真实状态
+    if (!(await usable(mainTarget))) {
+      await sleepMs(1500);
+      if (!(await usable(mainTarget))) {
+        return { error: "无法附加调试器（可能开发者工具占用/其他扩展调试冲突）" };
+      }
+    }
     // 最多 4 次、每次间隔 4 秒：给「重挂载 + 草稿自动保存恢复」留足时间
     let observed = null;
     for (let i = 0; i < 4; i++) {
@@ -1264,7 +1283,7 @@ async function cdpVerifyFilled(tabId, minLen) {
     // 未达标也返回最后一次观察结果（调用方写进诊断：是真没写入还是误报）
     return observed;
   } catch (e) {
-    return null;
+    return { error: String((e && e.message) || e) };
   } finally {
     for (const t of held) {
       try { await chrome.debugger.detach(t); } catch (e) {}
@@ -1331,11 +1350,18 @@ async function publishToPlatform(platformId, payload) {
           method: "remount-verify",
           message: "内容已确认写入编辑器（重挂载恢复，字数 " + v.maxLen + "）",
         };
-      } else if (v && r && r.message) {
-        // 未达标：把终判观察写进最终消息——「真没写入」有据可查
-        r.message +=
-          "｜终判复核：所有编辑区最大字数 " + (v.maxLen || 0) +
-          (v.where ? "（位于 " + v.where + "）" : "") + "，内容确实未写入";
+      } else if (r && r.message) {
+        // 未达标：把终判观察完整写进最终消息——「真没写入」有据可查，
+        // 编辑区清单 + iframe 地址足以判断是找不到框还是写入被忽略
+        let diag = "终判复核：";
+        if (!v) diag += "不可用";
+        else if (v.error) diag += "异常（" + v.error + "）";
+        else {
+          diag += "最大字数 " + (v.maxLen || 0) + (v.where ? "（位于 " + v.where + "）" : "");
+          diag += v.list && v.list.length ? "；编辑区[" + v.list.join(" / ") + "]" : "；未见任何可见编辑区";
+          if (v.iframes && v.iframes.length) diag += "；iframe[" + v.iframes.join(" | ") + "]";
+        }
+        r.message += "｜" + diag;
       }
     }
     // 头条标题最终兜底：无论前面哪条路径，只要标题框还是空的，
