@@ -492,15 +492,27 @@ const DY_DECL_SNAP = `(function(){
     el = el.parentElement;
   }
   var root = dlg || document;
-  var ok = Array.from(root.querySelectorAll("button, div, span")).find(function(e){
-    return e.children.length === 0 && (e.textContent||"").trim() === "确定" &&
-      e.getBoundingClientRect().width > 40 && e.getBoundingClientRect().height > 20 && vis(e);
-  }) || null;
+  // 确定按钮：容器内「全部文本=确定」的元素里取最小（最深）者。
+  // v0.6.9 只搜 button/div/span 叶子——抖音的确定文字嵌在其它标签/结构里，
+  // 结果「无按钮」，确定从未被点击（诊断输出 hit=- 已实锤）
+  var okEls = Array.from(root.querySelectorAll("*")).filter(function(e){
+    var t = (e.textContent || "").replace(/\s+/g, "");
+    if (t !== "确定") return false;
+    var r = e.getBoundingClientRect();
+    return r.width > 30 && r.height > 15 && vis(e);
+  });
+  okEls.sort(function(a, b){
+    var ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect();
+    return ra.width * ra.height - rb.width * rb.height;
+  });
+  var ok = okEls[0] || null;
   if (!ok) {
-    // 兜底：全局可见「确定」里选离选项文字最近的（其它弹窗的确定可能在 DOM 里但视觉隐藏）
-    var cands = Array.from(document.querySelectorAll("button, div, span")).filter(function(e){
-      return e.children.length === 0 && (e.textContent||"").trim() === "确定" &&
-        e.getBoundingClientRect().width > 40 && vis(e);
+    // 兜底：全局可见「确定」元素里选离选项文字最近的
+    var cands = Array.from(document.querySelectorAll("*")).filter(function(e){
+      var t = (e.textContent || "").replace(/\s+/g, "");
+      if (t !== "确定") return false;
+      var r = e.getBoundingClientRect();
+      return r.width > 30 && r.height > 15 && vis(e);
     });
     var best = null, bd = 1e9;
     cands.forEach(function(e){
@@ -532,11 +544,14 @@ const DY_DECL_SNAP = `(function(){
       var or = ok.getBoundingClientRect();
       var b = ok.closest("button") || ok;
       var ox = or.left + or.width/2, oy = or.top + or.height/2;
+      var cls = "";
+      try { cls = (b.className && b.className.toString()) || ""; } catch (e) {}
       // 遮挡诊断：该坐标上实际最顶层的元素是谁（若不是按钮本身说明被盖住/坐标错）
       var hit = document.elementFromPoint(ox, oy);
       return {
         x: ox, y: oy,
-        disabled: !!(b.disabled || b.getAttribute("aria-disabled") === "true" || /disabled/i.test(b.className || "")),
+        disabled: !!(b.disabled || (b.getAttribute && b.getAttribute("aria-disabled") === "true") || /disabled/i.test(cls)),
+        tag: ok.tagName,
         hit: hit ? ((hit.textContent || "").trim().slice(0, 6) || "<" + hit.tagName + ">") : "null"
       };
     })() : null
@@ -623,7 +638,7 @@ async function cdpFixDeclaration(tabId) {
     if (inMain) {
       await diag(
         "快照: 弹窗容器=" + (s.dlgFound ? "有" : "无(全局兜底)") +
-        " 确定按钮disabled=" + (s.ok ? s.ok.disabled : "无按钮") +
+        " 确定按钮=" + (s.ok ? s.ok.tag + "/disabled=" + s.ok.disabled : "无按钮") +
         " hit=" + (s.ok ? s.ok.hit : "-")
       );
     }
@@ -668,7 +683,7 @@ async function cdpFixDeclaration(tabId) {
       }
       s = s3;
       if (inMain && i < 3) {
-        await diag("第" + (i + 1) + "次点确定后仍开着 hit=" + (s.ok ? s.ok.hit : "?") + " disabled=" + (s.ok ? s.ok.disabled : "?"));
+        await diag("第" + (i + 1) + "次点确定后仍开着 hit=" + (s.ok ? s.ok.hit + "/" + s.ok.tag : "?") + " disabled=" + (s.ok ? s.ok.disabled : "?"));
       }
     }
     return { handled: true, selected };
