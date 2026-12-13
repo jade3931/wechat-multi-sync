@@ -981,7 +981,7 @@
 
   // ---------- 运行入口 ----------
   // 适配器版本号：附在每条结果消息里，用于确认页面运行的是哪一版代码
-  const ADAPTER_VERSION = "0.7.7";
+  const ADAPTER_VERSION = "0.7.8";
 
   // 页面内诊断日志：应用户要求不再在页面上显示打印框，仅输出到控制台
   // （F12 → Console 可看完整日志；后台声明阶段会用 CDP Runtime.consoleAPICalled 同步）
@@ -1057,9 +1057,10 @@
     // 只在主 frame 执行：后台按 allFrames 注入并调用，若 iframe 里也各跑一份，
     // 会出现双份图片生成/双份上传/互相抢点击的混乱（抖音新版发布页尤其明显）。
     // 例外：CSDN 编辑器整个渲染在跨域 iframe 里，主 frame 找不到任何编辑框——
-    // 此时允许「本 frame 确实存在可见编辑器」的子 frame 执行填充
+    // 此时允许「本 frame 确实存在可见编辑器」的子 frame 执行填充。
+    // 百家号同病（编辑器也可能迁入 iframe），同样放行
     if (window !== window.top) {
-      if (platformId !== "csdn") return null;
+      if (platformId !== "csdn" && platformId !== "baijiahao") return null;
       try {
         const hasEditor = Array.from(
           document.querySelectorAll("[contenteditable='true'], textarea")
