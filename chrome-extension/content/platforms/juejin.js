@@ -16,9 +16,9 @@
         p.title
       );
       const sels = [
-        ".cm-content[contenteditable='true']", // CodeMirror 6
+        ".cm-content[contenteditable]:not([contenteditable=false])", // CodeMirror 6
         ".CodeMirror textarea",
-        ".editor-content[contenteditable='true']",
+        ".editor-content[contenteditable]:not([contenteditable=false])",
       ];
       // 关键：等草稿创建完成（URL 从 /drafts/new 变为 /drafts/{id}）。
       // 否则编辑器随后重挂载会把粘贴的内容清空（实测踩坑）

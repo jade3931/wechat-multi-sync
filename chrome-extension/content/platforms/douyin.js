@@ -150,11 +150,11 @@
       // 描述框优先可见元素，避免粘进隐藏编辑器
       const descSelector = () =>
         qVisible([
-          'div[contenteditable="true"][data-placeholder*="描述"]',
-          'div[contenteditable="true"][data-placeholder*="简介"]',
-          ".ql-editor[contenteditable='true']",
+          'div[contenteditable]:not([contenteditable=false])[data-placeholder*="描述"]',
+          'div[contenteditable]:not([contenteditable=false])[data-placeholder*="简介"]',
+          ".ql-editor[contenteditable]:not([contenteditable=false])",
           'textarea[placeholder*="描述"]',
-          'div[contenteditable="true"]',
+          'div[contenteditable]:not([contenteditable=false])',
         ]);
 
       // 填充描述 + 逐个插入 5 个真实话题（触发联想面板点击）
@@ -444,11 +444,11 @@
       const desc2 = await waitFor(
         () =>
           q([
-            'div[contenteditable="true"][data-placeholder*="描述"]',
-            'div[contenteditable="true"][data-placeholder*="简介"]',
-            ".ql-editor[contenteditable='true']",
+            'div[contenteditable]:not([contenteditable=false])[data-placeholder*="描述"]',
+            'div[contenteditable]:not([contenteditable=false])[data-placeholder*="简介"]',
+            ".ql-editor[contenteditable]:not([contenteditable=false])",
             'textarea[placeholder*="描述"]',
-            'div[contenteditable="true"]',
+            'div[contenteditable]:not([contenteditable=false])',
           ]),
         8000
       );

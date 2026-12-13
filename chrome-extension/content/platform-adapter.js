@@ -212,7 +212,7 @@
     const acc = [];
     const walk = (r) => {
       try {
-        r.querySelectorAll("[contenteditable='true']").forEach((e) => acc.push(e));
+        r.querySelectorAll("[contenteditable]:not([contenteditable=false])").forEach((e) => acc.push(e));
         r.querySelectorAll("*").forEach((e) => {
           if (e.shadowRoot) walk(e.shadowRoot);
         });
@@ -540,7 +540,7 @@
     }
     let diag = "";
     try {
-      const ces = Array.from(document.querySelectorAll("[contenteditable='true']"))
+      const ces = Array.from(document.querySelectorAll("[contenteditable]:not([contenteditable=false])"))
         .slice(0, 3)
         .map((e) => `${e.tagName}.${String(e.className).slice(0, 40)}`)
         .join(" / ");
@@ -606,7 +606,7 @@
   function setTitleSmart(candidates, title) {
     if (setTitle(candidates, title)) return true;
     const dateRe = /^\s*\d{4}[-/年]\s*\d{1,2}[-/月]\s*\d{1,2}\s*日?\s*$/;
-    const fields = Array.from(document.querySelectorAll("input, textarea, [contenteditable='true']"));
+    const fields = Array.from(document.querySelectorAll("input, textarea, [contenteditable]:not([contenteditable=false])"));
     // 1) 默认值为日期的输入框
     const byDate = fields.find((e) => {
       const v = e.value !== undefined ? e.value : e.textContent || "";
@@ -826,7 +826,7 @@
   // 两家的标题都是 contenteditable div，通用 div[contenteditable] 会抢先匹配错元素
   function findBodyEditor(hint, excludeHint) {
     const eds = Array.from(
-      document.querySelectorAll("[contenteditable='true']")
+      document.querySelectorAll("[contenteditable]:not([contenteditable=false])")
     ).filter((e) => {
       const r = e.getBoundingClientRect();
       return r.width > 200 && r.height > 60;
@@ -1060,7 +1060,7 @@
 
   // ---------- 运行入口 ----------
   // 适配器版本号：附在每条结果消息里，用于确认页面运行的是哪一版代码
-  const ADAPTER_VERSION = "0.8.8";
+  const ADAPTER_VERSION = "0.8.9";
 
   // 页面内诊断日志：应用户要求不再在页面上显示打印框，仅输出到控制台
   // （F12 → Console 可看完整日志；后台声明阶段会用 CDP Runtime.consoleAPICalled 同步）
@@ -1144,7 +1144,7 @@
       if (platformId !== "csdn" && platformId !== "baijiahao" && platformId !== "juejin") return null;
       try {
         const hasEditor = Array.from(
-          document.querySelectorAll("[contenteditable='true'], textarea")
+          document.querySelectorAll("[contenteditable]:not([contenteditable=false]), textarea")
         ).some((e) => e.getBoundingClientRect().width > 0 && e.getBoundingClientRect().height > 0);
         if (!hasEditor) return null;
       } catch (e) {

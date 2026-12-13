@@ -42,9 +42,9 @@
       const desc = await waitFor(
         () =>
           q([
-            ".ql-editor[contenteditable='true']",
+            ".ql-editor[contenteditable]:not([contenteditable=false])",
             'textarea[placeholder*="正文"]',
-            'div[contenteditable="true"]',
+            'div[contenteditable]:not([contenteditable=false])',
           ]),
         8000
       );

@@ -51,7 +51,7 @@
         if (!titleOk) {
           titleOk = setTitleSmart(
             [
-              '[contenteditable="true"][data-placeholder*="标题"]',
+              '[contenteditable]:not([contenteditable=false])[data-placeholder*="标题"]',
               'input[placeholder*="标题"]',
             ],
             p.title.slice(0, 30)

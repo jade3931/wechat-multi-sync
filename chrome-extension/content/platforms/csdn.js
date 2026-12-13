@@ -50,14 +50,14 @@
       // 本 frame 是否有可见的正文主编辑器（排除 AI 聊天框，用于页签切换验证）
       function findEditorVisible() {
         if (pickMainEditor(
-          Array.from(document.querySelectorAll("textarea, [contenteditable='true']"))
+          Array.from(document.querySelectorAll("textarea, [contenteditable]:not([contenteditable=false])"))
         )) return true;
         for (const f of document.querySelectorAll("iframe")) {
           try {
             const d = f.contentDocument;
             if (!d) continue;
             if (pickMainEditor(
-              Array.from(d.querySelectorAll("textarea, [contenteditable='true']"))
+              Array.from(d.querySelectorAll("textarea, [contenteditable]:not([contenteditable=false])"))
             )) return true;
           } catch (e) { /* 跨域 iframe 忽略 */ }
         }
@@ -69,7 +69,7 @@
       // 开放 Shadow DOM 三条路径
       const findEditor = () => {
         const main = pickMainEditor(
-          Array.from(document.querySelectorAll("textarea, [contenteditable='true']"))
+          Array.from(document.querySelectorAll("textarea, [contenteditable]:not([contenteditable=false])"))
         );
         if (main) return { el: main };
         for (const f of document.querySelectorAll("iframe")) {
@@ -77,7 +77,7 @@
             const d = f.contentDocument;
             if (!d) continue;
             const hit = pickMainEditor(
-              Array.from(d.querySelectorAll("textarea, [contenteditable='true']"))
+              Array.from(d.querySelectorAll("textarea, [contenteditable]:not([contenteditable=false])"))
             );
             if (hit) return { el: hit, frame: f };
           } catch (e) { /* 跨域 iframe 忽略 */ }
@@ -87,7 +87,7 @@
         // v0.8.0 终极兜底：严格过滤全灭时（编辑器被外层容器特征误伤），
         // 放宽为「自身类名非 AI 特征的大编辑框（>300×100）取面积最大」，
         // 避免明明有编辑器却报「未定位到 CSDN 编辑器」
-        const big = Array.from(document.querySelectorAll("textarea, [contenteditable='true']")).filter((e) => {
+        const big = Array.from(document.querySelectorAll("textarea, [contenteditable]:not([contenteditable=false])")).filter((e) => {
           const r = e.getBoundingClientRect();
           if (!(r.width > 300 && r.height > 100)) return false;
           const sig = String(e.className || "") + " " + (e.getAttribute("placeholder") || "");

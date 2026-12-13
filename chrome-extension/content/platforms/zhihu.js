@@ -16,8 +16,8 @@
         () =>
           qVisible([
             ".public-DraftEditor-content",
-            '[data-contents="true"] [contenteditable="true"]',
-            "div[contenteditable='true']",
+            '[data-contents="true"] [contenteditable]:not([contenteditable=false])',
+            "div[contenteditable]:not([contenteditable=false])",
           ]),
         10000
       );

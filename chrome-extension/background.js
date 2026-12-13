@@ -157,7 +157,7 @@ async function mwFillToutiao(p) {
     // 正文：页面上最大的 contenteditable（等待 SPA 渲染）
     let body = null;
     for (let i = 0; i < 20 && !body; i++) {
-      const eds = Array.from(document.querySelectorAll("[contenteditable='true']")).filter((e) => {
+      const eds = Array.from(document.querySelectorAll("[contenteditable]:not([contenteditable=false])")).filter((e) => {
         const r = e.getBoundingClientRect();
         return r.width > 200 && r.height > 60;
       });
@@ -222,7 +222,7 @@ async function mwFillBaijiahao(p) {
     let title = null;
     let body = null;
     for (let i = 0; i < 20 && !(title && body); i++) {
-      const eds = Array.from(document.querySelectorAll("[contenteditable='true']")).filter((e) => {
+      const eds = Array.from(document.querySelectorAll("[contenteditable]:not([contenteditable=false])")).filter((e) => {
         const r = e.getBoundingClientRect();
         // v0.8.3：空态编辑框只有一行高，旧阈值 h>40 会把空标题/空正文全误杀
         if (r.width <= 200 || r.height <= 20) return false;
@@ -406,11 +406,11 @@ async function fillInMainWorld(tabId, fillFn, payload) {
 // 的清空/重填会被框架完全忽略，抖音 AI 还会把描述改写成全文导致 1000/1000。
 // 用 CDP 真实输入（选区 → Input.insertText，同真实键盘）替换，框架无法忽略。
 const DY_DESC_EL =
-  `document.querySelector('div[contenteditable="true"][data-placeholder*="描述"]') || ` +
-  `document.querySelector('div[contenteditable="true"][data-placeholder*="简介"]') || ` +
-  `document.querySelector('.ql-editor[contenteditable="true"]') || ` +
+  `document.querySelector('div[contenteditable]:not([contenteditable=false])[data-placeholder*="描述"]') || ` +
+  `document.querySelector('div[contenteditable]:not([contenteditable=false])[data-placeholder*="简介"]') || ` +
+  `document.querySelector('.ql-editor[contenteditable]:not([contenteditable=false])') || ` +
   `document.querySelector('textarea[placeholder*="描述"]') || ` +
-  `document.querySelector('div[contenteditable="true"]')`;
+  `document.querySelector('div[contenteditable]:not([contenteditable=false])')`;
 
 async function cdpFixDouyinDesc(tabId, caption) {
   const target = { tabId };
@@ -838,7 +838,7 @@ const CDPF_SNAP = `(function(){
     function collect(doc, depth, ox, oy) {
       if (!doc || depth > 4) return;
       try {
-        var es = doc.querySelectorAll("textarea, [contenteditable='true']");
+        var es = doc.querySelectorAll("textarea, [contenteditable]:not([contenteditable=false])");
         for (var k = 0; k < es.length; k++) {
           var e = es[k];
           var r = e.getBoundingClientRect();
@@ -895,7 +895,7 @@ const cdpfFocusExpr = (i) => `(function(){
   function collect(doc, depth) {
     if (!doc || depth > 4) return;
     try {
-      var es = doc.querySelectorAll("textarea, [contenteditable='true']");
+      var es = doc.querySelectorAll("textarea, [contenteditable]:not([contenteditable=false])");
       for (var k = 0; k < es.length; k++) list.push(es[k]);
       var fs = doc.querySelectorAll("iframe");
       for (var j = 0; j < fs.length; j++) {
@@ -929,7 +929,7 @@ const cdpfLenExpr = (i) => `(function(){
   function collect(doc, depth) {
     if (!doc || depth > 4) return;
     try {
-      var es = doc.querySelectorAll("textarea, [contenteditable='true']");
+      var es = doc.querySelectorAll("textarea, [contenteditable]:not([contenteditable=false])");
       for (var k = 0; k < es.length; k++) list.push(es[k]);
       var fs = doc.querySelectorAll("iframe");
       for (var j = 0; j < fs.length; j++) {
@@ -1170,7 +1170,7 @@ const CDPF_VERIFY_EXPR = `(function(){
   function scan(doc, depth, tag){
     if (!doc || depth > 4) return;
     try {
-      var es = doc.querySelectorAll("textarea, [contenteditable='true']");
+      var es = doc.querySelectorAll("textarea, [contenteditable]:not([contenteditable=false])");
       for (var i = 0; i < es.length; i++){
         var e = es[i];
         var ph = (e.getAttribute && (e.getAttribute("placeholder") || "")) || "";

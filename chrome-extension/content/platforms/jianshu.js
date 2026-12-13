@@ -13,10 +13,10 @@
         with (window.WMS || {}) {
       // 简书 /writer#/ 打开后是文章列表，需要先点「新建文章」
       const EDITOR_SELS = [
-        ".cm-content[contenteditable='true']", // Markdown 模式（CodeMirror 6）
+        ".cm-content[contenteditable]:not([contenteditable=false])", // Markdown 模式（CodeMirror 6）
         ".CodeMirror textarea",
-        ".editor-area [contenteditable='true']", // 富文本模式
-        "div[contenteditable='true']",
+        ".editor-area [contenteditable]:not([contenteditable=false])", // 富文本模式
+        "div[contenteditable]:not([contenteditable=false])",
         "textarea",
       ];
       let editor = await waitFor(() => q(EDITOR_SELS), 3000);

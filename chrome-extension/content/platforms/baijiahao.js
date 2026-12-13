@@ -26,7 +26,7 @@
       };
       const findBjhFields = () => {
         const collect = (doc) =>
-          Array.from(doc.querySelectorAll("[contenteditable='true']")).filter((e) => {
+          Array.from(doc.querySelectorAll("[contenteditable]:not([contenteditable=false])")).filter((e) => {
             const r = e.getBoundingClientRect();
             // v0.8.3：空态编辑框只有一行高（实测约 24~30px）——旧阈值 h>40
             // 把「请输入标题/请输入正文」两个空框全部误杀，三条填充路径
@@ -272,7 +272,7 @@
       // 若仍失败可一步定位是「找不到框」还是「写入被忽略」
       const dbgEds = (() => {
         try {
-          return Array.from(document.querySelectorAll("[contenteditable='true'], input, textarea"))
+          return Array.from(document.querySelectorAll("[contenteditable]:not([contenteditable=false]), input, textarea"))
             .slice(0, 4)
             .map((e) => {
               const r = e.getBoundingClientRect();
