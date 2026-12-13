@@ -925,7 +925,7 @@
 
   // ---------- 运行入口 ----------
   // 适配器版本号：附在每条结果消息里，用于确认页面运行的是哪一版代码
-  const ADAPTER_VERSION = "0.7.0";
+  const ADAPTER_VERSION = "0.7.1";
 
   // 页面内诊断日志：应用户要求不再在页面上显示打印框，仅输出到控制台
   // （F12 → Console 可看完整日志；后台声明阶段会用 CDP Runtime.consoleAPICalled 同步）
@@ -965,6 +965,7 @@
     mdToPlainText,
     clipboardFallback,
     showOverlay,
+    say,
     setTitle,
     setTitleSmart,
     generateCoverImage,
@@ -981,6 +982,16 @@
     sleep,
     ADAPTER_VERSION,
   };
+
+  // 进度提示：右上角短暂显示（6 秒自动消失），同时进控制台。
+  // v0.7.1 修复：此前 say 未定义，4 个平台共 16 处调用会抛 ReferenceError
+  // 且被 try/catch 静默吞掉，导致后续步骤被莫名跳过
+  function say(msg) {
+    try {
+      console.log("[wms] " + msg);
+      showOverlay(msg, 6000);
+    } catch (e) {}
+  }
 
   async function runFill(platformId, payload, retries, phase) {
     retries = retries || 3;
