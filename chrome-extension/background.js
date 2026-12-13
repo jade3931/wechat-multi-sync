@@ -1035,7 +1035,9 @@ async function cdpFillFrames(tabId, kind, payload) {
       return { title, body };
     };
 
-    for (let round = 0; round < 2; round++) {
+    // v0.8.4：掘金重挂载间隙更长（草稿创建→编辑器重建→自动保存恢复），
+    // 多给一轮、每轮歇更久，避免兜底跑完时编辑器还没回来
+    for (let round = 0; round < (kind === "juejin" ? 3 : 2); round++) {
       const frames = await collect();
       if (kind === "csdn" || kind === "juejin") {
         const hit = pickCsdn(frames);
@@ -1096,9 +1098,117 @@ async function cdpFillFrames(tabId, kind, payload) {
           }
         }
       }
-      await sleepMs(1500); // 编辑器可能仍在渲染，稍候重扫
+      await sleepMs(kind === "juejin" ? 3000 : 1500); // 编辑器可能仍在渲染，稍候重扫
     }
     return null; // 全部失败 → 保留原剪贴板兜底结果
+  } catch (e) {
+    return null;
+  } finally {
+    for (const t of held) {
+      try { await chrome.debugger.detach(t); } catch (e) {}
+    }
+  }
+}
+
+// v0.8.4 终判验证：所有填充路径失败后，编辑器可能恰处重挂载间隙（实测掘金：
+// 内容脚本 30 余秒跑完判定字数 0，随后草稿自动保存把内容带回新编辑器——
+// 「内容填好了还报错」）。等几秒再跨 frame 读实际字数，达标直接改判成功。
+// 扫描范围：主文档 + 同源 iframe 递归（contentDocument 可达时）+ OOPIF 独立 target
+const CDPF_VERIFY_EXPR = `(function(){
+  var out = 0, where = "";
+  function scan(doc, depth, tag){
+    if (!doc || depth > 4) return;
+    try {
+      var es = doc.querySelectorAll("textarea, [contenteditable='true']");
+      for (var i = 0; i < es.length; i++){
+        var e = es[i];
+        var ph = (e.getAttribute && (e.getAttribute("placeholder") || "")) || "";
+        var cls = String(e.className || "");
+        // 标题框（textarea/input 且 placeholder/类名含标题）不算正文证据
+        if ((e.tagName === "TEXTAREA" || e.tagName === "INPUT") && /标题|title/i.test(ph + " " + cls)) continue;
+        var t = (e.value !== undefined && e.value !== null ? e.value : e.textContent) || "";
+        if (t.length > out){ out = t.length; where = tag + " " + e.tagName + "." + cls.slice(0, 40); }
+      }
+      var fs = doc.querySelectorAll("iframe");
+      for (var j = 0; j < fs.length; j++){
+        try { if (fs[j].contentDocument) scan(fs[j].contentDocument, depth + 1, tag + ">iframe"); } catch (e2) {}
+      }
+    } catch (e3) {}
+  }
+  scan(document, 0, "main");
+  return { maxLen: out, where: where };
+})()`;
+
+async function cdpVerifyFilled(tabId, minLen) {
+  const mainTarget = { tabId };
+  const held = [];
+  const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+  const evalOn = async (tgt, expr) => {
+    const res = await chrome.debugger.sendCommand(tgt, "Runtime.evaluate", {
+      expression: expr,
+      returnByValue: true,
+    });
+    return res && res.result ? res.result.value : null;
+  };
+  const usable = async (tgt) => {
+    try {
+      await chrome.debugger.sendCommand(tgt, "Runtime.evaluate", { expression: "1", returnByValue: true });
+      return true;
+    } catch (e) {
+      try { await chrome.debugger.attach(tgt, "1.3"); held.push(tgt); return true; }
+      catch (e2) { return false; }
+    }
+  };
+  const targets = async () => {
+    const list = [mainTarget];
+    try {
+      const t = await chrome.debugger.sendCommand(mainTarget, "Target.getTargets", {});
+      for (const ti of t.targetInfos || []) {
+        if (ti.type === "iframe") list.push({ targetId: ti.targetId });
+      }
+    } catch (e) {}
+    return list;
+  };
+  const clearAll = async () => {
+    for (const tgt of await targets()) {
+      try {
+        await evalOn(tgt, `(function(){ var el = document.getElementById("__wms_overlay__"); if (el) el.remove(); return 1; })()`);
+      } catch (e) {}
+    }
+  };
+  const showOk = async (msg) => {
+    try {
+      await evalOn(mainTarget, `(function(){
+        var old = document.getElementById("__wms_overlay__");
+        if (old) old.remove();
+        var d = document.createElement("div");
+        d.id = "__wms_overlay__";
+        d.style.cssText = "position:fixed;top:20px;right:20px;z-index:2147483647;max-width:380px;background:#166534;color:#fff;padding:14px 18px;border-radius:10px;font-size:14px;line-height:1.6;box-shadow:0 8px 24px rgba(0,0,0,.3);font-family:system-ui";
+        d.textContent = "【公众号同步】" + ${JSON.stringify(msg)};
+        document.documentElement.appendChild(d);
+        setTimeout(function(){ if (d.parentNode) d.parentNode.removeChild(d); }, 12000);
+        return true;
+      })()`);
+    } catch (e) {}
+  };
+  try {
+    if (!(await usable(mainTarget))) return null;
+    // 最多 4 次、每次间隔 4 秒：给「重挂载 + 草稿自动保存恢复」留足时间
+    for (let i = 0; i < 4; i++) {
+      if (i > 0) await sleepMs(4000);
+      let best = null;
+      for (const tgt of await targets()) {
+        if (!(await usable(tgt))) continue;
+        const v = await evalOn(tgt, CDPF_VERIFY_EXPR).catch(() => null);
+        if (v && v.maxLen > (best ? best.maxLen : 0)) best = v;
+      }
+      if (best && best.maxLen >= minLen) {
+        await clearAll();
+        await showOk("填充成功：此前失败提示是编辑器重挂载期间的误报，内容已确认写入（字数 " + best.maxLen + "）");
+        return best;
+      }
+    }
+    return null;
   } catch (e) {
     return null;
   } finally {
@@ -1153,6 +1263,21 @@ async function publishToPlatform(platformId, payload) {
         .catch(() => {});
       const cf = await cdpFillFrames(tab.id, platformId, payload);
       if (cf) r = cf;
+    }
+    // v0.8.4 终判验证（掘金/CSDN）：全部路径失败后，编辑器可能恰处重挂载
+    // 间隙——内容脚本按过期快照判字数 0（实测截图：内容随后由草稿自动
+    // 保存带回新编辑器，造成「内容填好了还报错」）。等几秒跨 frame 读
+    // 实际字数，达标改判成功并弹绿色提示，不再误报失败
+    if ((!r || !r.ok || r.method === "clipboard") && (platformId === "juejin" || platformId === "csdn")) {
+      const minLen = Math.min(50, Math.max(20, Math.floor(String((payload && payload.markdown) || "").length / 4)));
+      const v = await cdpVerifyFilled(tab.id, minLen);
+      if (v) {
+        r = {
+          ok: true,
+          method: "remount-verify",
+          message: "内容已确认写入编辑器（重挂载恢复，字数 " + v.maxLen + "）",
+        };
+      }
     }
     // 头条标题最终兜底：无论前面哪条路径，只要标题框还是空的，
     // 就用 CDP Input.insertText 真实键入（textarea 对 JS 赋值/execCommand 不响应）

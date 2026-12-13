@@ -225,6 +225,10 @@ for (const id of registered) {
   if (/cdpFillFrames\(tab\.id, platformId, payload\)/.test(bgSrc))
     ok("publishToPlatform 已接 CDP 逐框兜底（csdn/baijiahao）");
   else bad("publishToPlatform 未接 cdpFillFrames", "填充失败时无终极兜底");
+  // v0.8.4 终判验证防回归：全部填充路径失败后，跨 frame 读实际字数改判成功
+  if (/function cdpVerifyFilled\b/.test(bgSrc) && /cdpVerifyFilled\(tab\.id, minLen\)/.test(bgSrc))
+    ok("publishToPlatform 已接终判验证（掘金/CSDN 重挂载误报防护）");
+  else bad("publishToPlatform 未接 cdpVerifyFilled", "重挂载期间会误报「填充失败」（内容其实已写入）");
 
   console.log("");
   if (failures === 0) {

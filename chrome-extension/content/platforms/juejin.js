@@ -7,7 +7,7 @@
   window.WMS_PLATFORMS = window.WMS_PLATFORMS || {};
   window.WMS_PLATFORMS["juejin"] = {
     id: "juejin",
-    version: "1.2.0",
+    version: "1.3.0",
     fill: function (p, phase) {
       return (async function (p, phase) {
         with (window.WMS || {}) {
