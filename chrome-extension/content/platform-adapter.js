@@ -948,7 +948,7 @@
 
   // ---------- 运行入口 ----------
   // 适配器版本号：附在每条结果消息里，用于确认页面运行的是哪一版代码
-  const ADAPTER_VERSION = "0.7.3";
+  const ADAPTER_VERSION = "0.7.4";
 
   // 页面内诊断日志：应用户要求不再在页面上显示打印框，仅输出到控制台
   // （F12 → Console 可看完整日志；后台声明阶段会用 CDP Runtime.consoleAPICalled 同步）
@@ -1035,6 +1035,9 @@
       }
     }
     overlayLog(platformId + " 填充开始");
+    // 心跳提示：右上角短暂显示版本号，用户一眼确认跑的是哪个版本
+    // （若页面毫无反应 = 内容脚本/版本未加载，而非平台逻辑问题）
+    say(`[${ADAPTER_VERSION}] 开始填充 ${platformId}...`);
     for (let i = 0; i < retries; i++) {
       const mod = (window.WMS_PLATFORMS || {})[platformId];
       if (mod && mod.fill) {
