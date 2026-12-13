@@ -673,7 +673,7 @@
     }
   }
 
-  async function imagesToVideo(dataUrls, secPerImage = 2.5) {
+  async function imagesToVideo(dataUrls, secPerImage = 2.5, allowBgm = false) {
     if (typeof MediaRecorder === "undefined") {
       overlayLog("视频合成：环境不支持 MediaRecorder");
       return null;
@@ -811,10 +811,11 @@
       return { dataUrl, blob };
     };
 
-    // 先带 BGM 录制；失败自动降级为无音轨重录一次
-    let result = await recordOnce(true);
+    // 先按需带 BGM 录制（allowBgm=true 表示用户已在页面上点击过，AudioContext
+    // 可正常启动）；失败自动降级为无音轨重录一次
+    let result = allowBgm ? await recordOnce(true) : null;
     if (!result) {
-      overlayLog("带音轨录制失败，降级为无音轨重录...");
+      if (allowBgm) overlayLog("带音轨录制失败，降级为无音轨重录...");
       result = await recordOnce(false);
     }
     clearInterval(hb);
@@ -1598,7 +1599,25 @@
 
       let videoDataURL = null;
       try {
-        videoDataURL = await imagesToVideo(imgs, 2.5);
+        // BGM 需要用户手势（浏览器自动播放策略）：扩展开的页签没有手势，
+        // AudioContext suspended 导致音轨 0 字节。页签在前台，显示按钮等
+        // 用户点一下（10 秒），点了则合成音乐烧进视频；不点则无声录制
+        let bgmActivated = false;
+        const bgmBtn = document.createElement("button");
+        bgmBtn.textContent = "🎵 点击启用背景音乐（10秒内点击，不点则无声）";
+        bgmBtn.style.cssText =
+          "position:fixed;top:8px;right:8px;z-index:2147483647;padding:12px 20px;font-size:15px;background:#fe2c55;color:#fff;border:none;border-radius:8px;cursor:pointer;box-shadow:0 2px 10px rgba(0,0,0,.4)";
+        bgmBtn.onclick = () => {
+          bgmActivated = true;
+          bgmBtn.remove();
+        };
+        document.body.appendChild(bgmBtn);
+        say("等待背景音乐授权（点击右上角红色按钮启用，10 秒后自动跳过）...");
+        const bgmT0 = Date.now();
+        while (!bgmActivated && Date.now() - bgmT0 < 10000) await sleep(300);
+        if (!bgmActivated && bgmBtn.parentNode) bgmBtn.remove();
+        overlayLog(bgmActivated ? "背景音乐已启用（用户手势）" : "未点击按钮，本次录制无声");
+        videoDataURL = await imagesToVideo(imgs, 2.5, bgmActivated);
       } catch (e) {
         overlayLog("视频合成抛错：" + (e && e.stack ? e.stack.split("\n")[0] : e));
       }
@@ -1634,64 +1653,14 @@
             }
           }
 
-          // 背景音乐：页面内合成音轨受浏览器自动播放策略限制（无用户手势时
-          // AudioContext suspended，录制 0 字节），改用抖音自带正版音乐库
-          say("自动添加背景音乐（抖音音乐库）...");
-          let musicOk = false;
-          try {
-            clickByText(["添加音乐"]);
-            await sleep(3000);
-            // 部分版本需要先点选一首曲目才出现「使用」按钮
-            const songRow = await waitFor(() => {
-              const items = Array.from(
-                document.querySelectorAll(
-                  '[class*="music"] li, [class*="music"] [class*="item"], [class*="music-list"] > div'
-                )
-              ).filter((el) => {
-                const r = el.getBoundingClientRect();
-                return (
-                  r.height > 30 &&
-                  r.width > 200 &&
-                  (el.textContent || "").trim().length > 4 &&
-                  (el.textContent || "").trim().length < 120
-                );
-              });
-              return items[0] || null;
-            }, 5000);
-            if (songRow) {
-              songRow.click();
-              await sleep(1500);
-              overlayLog("已选择第一首曲目");
-            }
-            const useBtn = await waitFor(() => {
-              const btns = Array.from(
-                document.querySelectorAll("button, a, div, span")
-              ).filter(
-                (el) =>
-                  /^使用$|^使用此音乐$|^使用这首$/.test((el.textContent || "").trim()) &&
-                  el.getBoundingClientRect().height > 10 &&
-                  el.getBoundingClientRect().width > 20
-              );
-              return btns[0] || null;
-            }, 6000);
-            if (useBtn) {
-              useBtn.click();
-              await sleep(2000);
-              musicOk = true;
-              overlayLog("背景音乐已从抖音音乐库添加");
-            } else {
-              overlayLog("未找到音乐面板的使用按钮，需手动添加音乐");
-            }
-          } catch (e) {
-            overlayLog("自动添加音乐异常：" + e.message);
-          }
-
-          say("填充完成：" + safeCaption.length + " 字描述" + (nameOk ? " + 作品名称" : "") + (musicOk ? " + 背景音乐" : ""));
+          // 说明：抖音「添加音乐」对视频作品仅影响底部音乐信息显示，不影响
+          // 作品声音——真正的 BGM 已在录制时烧进视频（若用户点了启用按钮）
+          say("填充完成：" + safeCaption.length + " 字描述" + (nameOk ? " + 作品名称" : ""));
           return {
             ok: true,
             method: "douyin-video",
             caption: safeCaption, // 供后台 CDP 描述修复使用
-            message: `短视频已上传（${imgs.length} 个画面串成，约 ${Math.round(imgs.length * 2.5)} 秒），视频已自动下载到「下载」目录可先试播；描述 ${safeCaption.length} 字（带看门狗防AI改写）${nameOk ? "、作品名称已填" : ""}${musicOk ? "、背景音乐已从抖音音乐库添加" : "，背景音乐请点右侧「添加音乐」手动选一首"}；${filled ? "描述填充完成" : "描述填充失败请手动粘贴"}，请确认后手动点击发布`,
+            message: `短视频已上传（${imgs.length} 个画面串成，约 ${Math.round(imgs.length * 2.5)} 秒${bgmActivated ? "，已含背景音乐" : "，无声（下次同步时点击页面上红色「🎵启用背景音乐」按钮即可）"}），视频已自动下载到「下载」目录可先试播；描述 ${safeCaption.length} 字（CDP 防AI改写）${nameOk ? "、作品名称已填" : ""}；${filled ? "描述填充完成" : "描述填充失败请手动粘贴"}，请确认后手动点击发布`,
           };
         }
       }
@@ -1735,7 +1704,7 @@
 
   // ---------- 运行入口 ----------
   // 适配器版本号：附在每条结果消息里，用于确认页面运行的是哪一版代码
-  const ADAPTER_VERSION = "0.5.6";
+  const ADAPTER_VERSION = "0.5.7";
 
   // 页面内诊断浮层：每步与报错实时显示在页面左上角（黑底绿字），
   // 远程调试时直接读 DOM 即可知道卡在哪一步，不依赖弹窗日志
