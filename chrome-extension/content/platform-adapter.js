@@ -207,6 +207,21 @@
   // 代码/Markdown 编辑器（CodeMirror 6 等）的可靠填充：
   // 粘贴 → 校验内容确实写入且「持久」（部分编辑器初始化后会重挂载清空内容）→
   // 失败则清空重试 → execCommand 兜底。sels 用于编辑器重挂载后重新定位。
+  // 穿透开放 Shadow DOM 收集编辑框（部分编辑器用 web components 渲染）
+  function deepEditables(root) {
+    const acc = [];
+    const walk = (r) => {
+      try {
+        r.querySelectorAll("[contenteditable='true']").forEach((e) => acc.push(e));
+        r.querySelectorAll("*").forEach((e) => {
+          if (e.shadowRoot) walk(e.shadowRoot);
+        });
+      } catch (e) {}
+    };
+    walk(root);
+    return acc;
+  }
+
   // CDP 真实输入正文兜底：合成 paste/execCommand 被编辑器忽略（CSDN/掘金/百家号
   // 实测）时，用真实鼠标点击聚焦 → 全选替换 → Input.insertText（同真实键盘）
   async function cdpFillElement(el, text, minLen, frameEl) {
@@ -925,7 +940,8 @@
         ".editor-content[contenteditable='true']",
         "div[contenteditable='true']",
       ];
-      // 编辑器可能在同源 iframe 里（实测 CSDN 主文档无编辑框、2 个 iframe）
+      // 编辑器可能在同源 iframe 里（实测 CSDN 主文档无编辑框、2 个 iframe），
+      // 也可能藏在开放 Shadow DOM 里——逐级兜底查找
       const findEditor = () => {
         const main = qVisible(sels) || q(sels);
         if (main) return { el: main };
@@ -939,6 +955,10 @@
             if (hit) return { el: hit, frame: f };
           } catch (e) { /* 跨域 iframe 忽略 */ }
         }
+        const deep = deepEditables(document).find(
+          (e) => e.getBoundingClientRect().width > 0
+        );
+        if (deep) return { el: deep };
         return null;
       };
       const found = await waitFor(findEditor, 10000);
@@ -2110,7 +2130,7 @@
 
   // ---------- 运行入口 ----------
   // 适配器版本号：附在每条结果消息里，用于确认页面运行的是哪一版代码
-  const ADAPTER_VERSION = "0.6.17";
+  const ADAPTER_VERSION = "0.6.18";
 
   // 页面内诊断日志：应用户要求不再在页面上显示打印框，仅输出到控制台
   // （F12 → Console 可看完整日志；后台声明阶段会用 CDP Runtime.consoleAPICalled 同步）
@@ -2126,8 +2146,20 @@
   async function runFill(platformId, payload, retries, phase) {
     retries = retries || 3;
     // 只在主 frame 执行：后台按 allFrames 注入并调用，若 iframe 里也各跑一份，
-    // 会出现双份图片生成/双份上传/互相抢点击的混乱（抖音新版发布页尤其明显）
-    if (window !== window.top) return null;
+    // 会出现双份图片生成/双份上传/互相抢点击的混乱（抖音新版发布页尤其明显）。
+    // 例外：CSDN 编辑器整个渲染在跨域 iframe 里，主 frame 找不到任何编辑框——
+    // 此时允许「本 frame 确实存在可见编辑器」的子 frame 执行填充
+    if (window !== window.top) {
+      if (platformId !== "csdn") return null;
+      try {
+        const hasEditor = Array.from(
+          document.querySelectorAll("[contenteditable='true'], textarea")
+        ).some((e) => e.getBoundingClientRect().width > 0 && e.getBoundingClientRect().height > 0);
+        if (!hasEditor) return null;
+      } catch (e) {
+        return null;
+      }
+    }
     overlayLog(platformId + " 填充开始");
     for (let i = 0; i < retries; i++) {
       if (FILLS[platformId]) {
