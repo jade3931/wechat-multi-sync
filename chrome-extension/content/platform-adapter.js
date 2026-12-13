@@ -1423,6 +1423,93 @@
         filled = insertPlainText(desc, caption) || pasteData(desc, null, caption);
       }
 
+      // —— 发布前设置：开启原创声明 + 关闭允许正文复制 ——
+      // 行定位：找文本完全匹配的叶子，上溯到行容器
+      const leafRow = (txt) => {
+        const leaf = Array.from(document.querySelectorAll("span, div, p")).find(
+          (e) =>
+            e.children.length === 0 &&
+            (e.textContent || "").trim() === txt &&
+            e.getBoundingClientRect().width > 0
+        );
+        if (!leaf) return null;
+        let el = leaf.parentElement;
+        for (let i = 0; i < 5 && el; i++) {
+          if (el.getBoundingClientRect().height >= 30) return el;
+          el = el.parentElement;
+        }
+        return leaf.parentElement;
+      };
+      // 行内开关控件：行右侧的小块元素（取最小者，即开关本体）
+      const rowToggle = (row) => {
+        const rr = row.getBoundingClientRect();
+        const cands = Array.from(row.querySelectorAll("*")).filter((e) => {
+          const r = e.getBoundingClientRect();
+          return (
+            r.width >= 28 && r.width <= 72 &&
+            r.height >= 14 && r.height <= 40 &&
+            r.left > rr.left + rr.width / 2
+          );
+        });
+        cands.sort(
+          (a, b) =>
+            a.getBoundingClientRect().width * a.getBoundingClientRect().height -
+            b.getBoundingClientRect().width * b.getBoundingClientRect().height
+        );
+        return cands[0] || null;
+      };
+      // 开关状态：小红书开启态是红色（背景色判定，不依赖 class）
+      const redish = (el) => {
+        const m = (getComputedStyle(el).backgroundColor || "").match(
+          /rgba?\((\d+),\s*(\d+),\s*(\d+)/
+        );
+        return !!m && +m[1] > 150 && +m[1] > +m[2] + 40 && +m[1] > +m[3] + 40;
+      };
+      const toggleOn = (sw) =>
+        redish(sw) || (sw.firstElementChild && redish(sw.firstElementChild));
+      const reveal = (el) => {
+        try { el.scrollIntoView({ block: "center", behavior: "instant" }); } catch (e) {}
+      };
+
+      // 1) 原创声明：开关拨开 → 弹窗勾选同意 → 点「声明原创」
+      try {
+        const declRow = leafRow("原创声明");
+        if (declRow) {
+          const sw = rowToggle(declRow);
+          if (sw && !toggleOn(sw)) {
+            reveal(declRow);
+            realClick(sw);
+            await sleep(1800);
+          }
+          // 权益弹窗：确保「我已阅读并同意」勾选，再点「声明原创」
+          const unchecked = Array.from(
+            document.querySelectorAll('input[type="checkbox"]')
+          ).find((c) => c.getBoundingClientRect().width > 0 && !c.checked);
+          if (unchecked) {
+            realClick(unchecked.closest("label") || unchecked);
+            await sleep(600);
+          }
+          if (clickByText(["声明原创"])) {
+            await sleep(1800);
+          }
+        }
+      } catch (e) {}
+
+      // 2) 更多设置：关闭「允许正文复制」（仅当前是红色开启态才点）
+      try {
+        const copyRow = leafRow("允许正文复制");
+        const sw = copyRow && rowToggle(copyRow);
+        if (sw && toggleOn(sw)) {
+          reveal(copyRow);
+          realClick(sw);
+          await sleep(900);
+          if (toggleOn(sw)) {
+            realClick(sw); // 第一次未生效再拨一次
+            await sleep(900);
+          }
+        }
+      } catch (e) {}
+
       // 直接点击发布
       await sleep(1000);
       let published = false;
@@ -1913,7 +2000,7 @@
 
   // ---------- 运行入口 ----------
   // 适配器版本号：附在每条结果消息里，用于确认页面运行的是哪一版代码
-  const ADAPTER_VERSION = "0.6.14";
+  const ADAPTER_VERSION = "0.6.15";
 
   // 页面内诊断日志：应用户要求不再在页面上显示打印框，仅输出到控制台
   // （F12 → Console 可看完整日志；后台声明阶段会用 CDP Runtime.consoleAPICalled 同步）
