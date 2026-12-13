@@ -538,6 +538,51 @@
     ));
   }
 
+  // 生成横版封面（1920x1080，16:9，与竖版封面同风格），抖音「设置横封面」用
+  async function generateHorizontalCover(title) {
+    const W = 1920, H = 1080;
+    const canvas = document.createElement("canvas");
+    canvas.width = W;
+    canvas.height = H;
+    const ctx = canvas.getContext("2d");
+    const grad = ctx.createLinearGradient(0, 0, W, H);
+    grad.addColorStop(0, "#ff2442");
+    grad.addColorStop(1, "#ff6b81");
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = "#ffffff";
+    ctx.textBaseline = "top";
+    const fontSize = title.length > 16 ? 96 : 128;
+    ctx.font = `bold ${fontSize}px "PingFang SC", "Microsoft YaHei", sans-serif`;
+    const maxW = W - 320;
+    const lines = [];
+    let line = "";
+    for (const ch of title.slice(0, 24)) {
+      if (ctx.measureText(line + ch).width > maxW) {
+        lines.push(line);
+        line = ch;
+      } else {
+        line += ch;
+      }
+    }
+    if (line) lines.push(line);
+    const lh = fontSize * 1.35;
+    const startY = (H - lines.length * lh) / 2;
+    lines.forEach((l, i) => ctx.fillText(l, 160, startY + i * lh));
+    ctx.font = "40px 'PingFang SC', sans-serif";
+    ctx.fillStyle = "rgba(255,255,255,0.85)";
+    ctx.fillText("点赞收藏 · 看完记得关注", 160, H - 130);
+    return new Promise((resolve) => canvas.toBlob(
+      (blob) => {
+        const fr = new FileReader();
+        fr.onload = () => resolve(fr.result);
+        fr.readAsDataURL(blob);
+      },
+      "image/jpeg",
+      0.92
+    ));
+  }
+
   // 把长文本渲染成分页长图（1080x1440 白底双栏排版），返回 dataURL 数组。
   // 双栏小字号：每页约 750 字，17 页可承载约 12000 字，长文不再截断
   async function generateArticleImages(title, text, maxPages = 17) {
@@ -1571,6 +1616,72 @@
         }
       };
 
+      // 处理「设置横封面获得更多流量」弹窗：点「设置横封面」→ 上传 16:9 横版
+      // 设计封面 → 保存；打不开或找不到上传入口时点「暂不设置」收尾，
+      // 绝不让弹窗留在页面上挡住发布
+      const handleLandscapeCover = async () => {
+        const skipPopup = async () => {
+          const skip = findButtonByText(["暂不设置", "跳过"]);
+          if (skip) {
+            realClick(skip);
+            await sleep(1000);
+          }
+        };
+        try {
+          const popupBtn = await waitFor(() => {
+            const el = Array.from(document.querySelectorAll("div, span, button")).find(
+              (e) =>
+                e.children.length === 0 &&
+                (e.textContent || "").trim() === "设置横封面" &&
+                e.getBoundingClientRect().width > 0
+            );
+            return el || null;
+          }, 5000, 400);
+          if (!popupBtn) return "none";
+          say("检测到横封面弹窗，自动设置横版封面...");
+          realClick(popupBtn.closest("button, div, label") || popupBtn);
+          await sleep(1800);
+          let input = await waitFor(
+            () =>
+              Array.from(document.querySelectorAll('input[type="file"]')).find((el) =>
+                (el.getAttribute("accept") || "").toLowerCase().includes("image")
+              ) || null,
+            4000
+          );
+          if (!input) {
+            clickByText(["上传封面", "上传"]);
+            await sleep(1200);
+            input = await waitFor(
+              () =>
+                Array.from(document.querySelectorAll('input[type="file"]')).find((el) =>
+                  (el.getAttribute("accept") || "").toLowerCase().includes("image")
+                ) || null,
+              4000
+            );
+          }
+          if (!input) {
+            overlayLog("横封面弹窗未找到上传入口，点「暂不设置」跳过");
+            await skipPopup();
+            return "skip";
+          }
+          const hCover = await generateHorizontalCover(p.title);
+          const ok = await uploadImages(input, [hCover], 1);
+          await sleep(3500); // 等待横封面裁剪预览
+          const saveBtn = findButtonByText(["保存", "完成", "确定", "确认"]);
+          if (saveBtn) {
+            realClick(saveBtn);
+            await sleep(1500);
+          }
+          overlayLog(ok ? "横封面已自动上传" : "横封面注入失败，请手动处理弹窗");
+          if (!ok) await skipPopup();
+          return ok ? "ok" : "fail";
+        } catch (e) {
+          overlayLog("横封面处理异常：" + (e && e.message ? e.message : e));
+          await skipPopup();
+          return "fail";
+        }
+      };
+
       if (videoDataURL && videoInput) {
         // 视频自动上传：最多 3 次提交，每次最多等 60 秒校验（抖音异步处理慢）。
         // 接受信号：上传面板消失，或出现视频预览元素
@@ -1620,18 +1731,20 @@
             }
           }
 
-          // 自动设计封面：上传合成视频同款标题封面图
+          // 自动设计封面：上传合成视频同款标题封面图，随后处理横封面弹窗
           const coverOk = await autoUploadCover();
+          const hCover = await handleLandscapeCover();
 
           say(
             "填充完成：" + baseCaption.length + " 字描述 + " + tagKws.length + " 个话题" +
-            (nameOk ? " + 作品名称" : "") + (coverOk ? " + 封面" : "")
+            (nameOk ? " + 作品名称" : "") + (coverOk ? " + 封面" : "") +
+            (hCover === "ok" ? " + 横封面" : hCover === "skip" ? "（横封面跳过）" : "")
           );
           return {
             ok: true,
             method: "douyin-video",
             caption: safeCaption, // 供后台 CDP 描述修复使用（含话题文本兜底）
-            message: `短视频已自动上传并校验通过（${imgs.length} 个画面串成，约 ${Math.round(imgs.length * 2.5)} 秒，含背景音乐），视频已下载到「下载」目录可试播；描述已填并插入 ${tagKws.length} 个话题${nameOk ? "、作品名称已填" : ""}${coverOk ? "、封面已自动上传" : "、封面请手动确认"}；请确认后手动点击发布`,
+            message: `短视频已自动上传并校验通过（${imgs.length} 个画面串成，约 ${Math.round(imgs.length * 2.5)} 秒，含背景音乐），MP4 已下载到「下载」目录可试播；描述已填并插入 ${tagKws.length} 个话题${nameOk ? "、作品名称已填" : ""}${coverOk ? "、竖封面已自动上传" : "、竖封面请手动确认"}${hCover === "ok" ? "、横封面已自动设置" : hCover === "skip" ? "、横封面弹窗已跳过" : ""}；请确认后手动点击发布`,
           };
         }
         // 上传始终未通过：不降级图文（用户要视频作品）。描述与话题照常填充，
@@ -1686,7 +1799,7 @@
 
   // ---------- 运行入口 ----------
   // 适配器版本号：附在每条结果消息里，用于确认页面运行的是哪一版代码
-  const ADAPTER_VERSION = "0.6.2";
+  const ADAPTER_VERSION = "0.6.3";
 
   // 页面内诊断浮层：每步与报错实时显示在页面左上角（黑底绿字），
   // 远程调试时直接读 DOM 即可知道卡在哪一步，不依赖弹窗日志
