@@ -207,12 +207,11 @@
   // 代码/Markdown 编辑器（CodeMirror 6 等）的可靠填充：
   // 粘贴 → 校验内容确实写入且「持久」（部分编辑器初始化后会重挂载清空内容）→
   // 失败则清空重试 → execCommand 兜底。sels 用于编辑器重挂载后重新定位。
-  // CDP 真实输入正文兜底：合成 paste/execCommand 被编辑器忽略（CSDN/掘金实测）
-  // 时，用真实鼠标点击聚焦 → 全选替换 → Input.insertText（同真实键盘）
-  async function cdpFillEditor(text, sels) {
-    const el = qVisible(sels) || q(sels);
-    if (!el) return null;
+  // CDP 真实输入正文兜底：合成 paste/execCommand 被编辑器忽略（CSDN/掘金/百家号
+  // 实测）时，用真实鼠标点击聚焦 → 全选替换 → Input.insertText（同真实键盘）
+  async function cdpFillElement(el, text, minLen) {
     const r = el.getBoundingClientRect();
+    if (!r || r.width <= 0 || r.height <= 0) return null;
     const cx = r.left + Math.min(r.width / 2, 300);
     const cy = r.top + Math.min(r.height / 2, 150);
     const res = await new Promise((resolve) => {
@@ -228,14 +227,18 @@
         resolve({ ok: false });
       }
     });
-    await sleep(2500);
-    // 重新定位（编辑器可能重挂载）并校验长度
-    const again = qVisible(sels) || q(sels);
-    const len = again ? ((again.textContent || again.value || "") + "").length : 0;
-    if (res.ok && len >= Math.min(50, Math.max(20, Math.floor(text.length / 4)))) {
+    await sleep(2000);
+    const len = ((el.textContent || el.value || "") + "").length;
+    if (res.ok && len >= (minLen || Math.min(50, Math.max(20, Math.floor(text.length / 4))))) {
       return "cdp-insert";
     }
     return null;
+  }
+
+  async function cdpFillEditor(text, sels) {
+    const el = qVisible(sels) || q(sels);
+    if (!el) return null;
+    return cdpFillElement(el, text);
   }
 
   async function fillCodeEditor(el, text, sels) {
@@ -1297,6 +1300,15 @@
         } catch (e) {}
         if (!titleOk) {
           try { pasteData(titleEl, null, p.title.slice(0, 40)); } catch (e) {}
+          await sleep(800);
+          const t2 = (titleEl.textContent || "").trim();
+          titleOk = t2.length > 0 && t2.length <= 45;
+        }
+        // 标题合成输入仍无效 → CDP 真实键入（真实点击聚焦 + 全选替换）
+        if (!titleOk) {
+          say("标题合成输入无效，改用 CDP 真实键入...");
+          const m = await cdpFillElement(titleEl, p.title.slice(0, 40), 2);
+          if (m) titleOk = true;
         }
 
         // 小红书同款效果：短导语 + 全文长图（封面 + 分页长图）
@@ -1322,6 +1334,12 @@
           leadOk = (editor.textContent || "").length > beforeBody + 50 && curTitle <= 45;
           // 粘贴误落到标题框：立即清空重写
           if (curTitle > 45 && beforeTitle <= 45) await guardTitle();
+        }
+        // 导语合成粘贴仍无效 → CDP 真实键入
+        if (!leadOk) {
+          say("正文合成粘贴无效，改用 CDP 真实键入...");
+          const m = await cdpFillElement(editor, lead, 50);
+          if (m) leadOk = true;
         }
 
         cleanBodyLead();
@@ -1895,7 +1913,7 @@
 
   // ---------- 运行入口 ----------
   // 适配器版本号：附在每条结果消息里，用于确认页面运行的是哪一版代码
-  const ADAPTER_VERSION = "0.6.13";
+  const ADAPTER_VERSION = "0.6.14";
 
   // 页面内诊断日志：应用户要求不再在页面上显示打印框，仅输出到控制台
   // （F12 → Console 可看完整日志；后台声明阶段会用 CDP Runtime.consoleAPICalled 同步）
