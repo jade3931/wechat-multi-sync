@@ -686,6 +686,13 @@ async function cdpFixDeclaration(tabId) {
         await diag("第" + (i + 1) + "次点确定后仍开着 hit=" + (s.ok ? s.ok.hit + "/" + s.ok.tag : "?") + " disabled=" + (s.ok ? s.ok.disabled : "?"));
       }
     }
+    if (!closed && inMain) {
+      // 兜底：弹窗关闭有动画/DOM 卸载延迟（v0.6.10 曾在最后一次点击后
+      // 1.4 秒就下结论「未关闭」，实际弹窗随后正常关掉了）——再等 3 秒终判
+      await sleepMs(3000);
+      const sf = await evalOn(tgt, DY_DECL_SNAP);
+      if (!sf || !sf.found) closed = true;
+    }
     return { handled: true, selected };
   };
   // 弹窗没开时：在各 frame 里用合成事件点「自主声明」入口尝试打开
@@ -747,7 +754,8 @@ async function cdpFixDeclaration(tabId) {
       };
     }
     if (!handled) {
-      await diag("后台声明：重试超时仍未找到弹窗");
+      // 没有弹窗需要处理 = 无事可做，同样清掉左上角浮层
+      await removeOverlay();
       return { ok: true, note: "声明弹窗始终未找到（可能未弹出），请手动确认" };
     }
     await diag("后台声明：弹窗未能关闭，请手动处理（" + where + "）");
