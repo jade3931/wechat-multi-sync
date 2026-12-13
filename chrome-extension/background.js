@@ -509,6 +509,7 @@ const DY_DECL_SNAP = `(function(){
 async function cdpFixDeclaration(tabId) {
   const target = { tabId };
   let attached = false;
+  let closed = false; // 弹窗是否成功关闭（finally 里也要用，须提到 try 外）
   const evalJs = async (expr) => {
     const res = await chrome.debugger.sendCommand(target, "Runtime.evaluate", {
       expression: expr,
@@ -523,6 +524,11 @@ async function cdpFixDeclaration(tabId) {
     await chrome.debugger.sendCommand(target, "Input.dispatchMouseEvent", { type: "mouseReleased", ...opts });
   };
   const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+  // 成功后移除页面左上角的诊断浮层（用户要求：确定成功即清掉打印框）
+  const removeOverlay = () =>
+    evalJs(
+      `(function(){ var el = document.getElementById("__wms_overlay"); if (el) el.remove(); return true; })()`
+    );
   try {
     await chrome.debugger.attach(target, "1.3");
     attached = true;
@@ -544,6 +550,7 @@ async function cdpFixDeclaration(tabId) {
       await sleepMs(1800);
       s = await evalJs(DY_DECL_SNAP);
       if (!s || !s.found) {
+        removeOverlay();
         return { ok: true, note: "自主声明弹窗未出现，跳过" };
       }
     }
@@ -565,7 +572,6 @@ async function cdpFixDeclaration(tabId) {
       }
     }
     // 点确定直到弹窗关闭（最多 3 次），关闭以「选项元素不可见」为准
-    let closed = false;
     for (let i = 0; i < 3 && !closed; i++) {
       if (s && s.ok) {
         await mouseClick(s.ok.x, s.ok.y);
@@ -584,6 +590,9 @@ async function cdpFixDeclaration(tabId) {
   } catch (e) {
     return { ok: true, note: "自主声明处理异常：" + e.message + "，请手动确认" };
   } finally {
+    if (closed) {
+      try { await removeOverlay(); } catch (e) {}
+    }
     if (attached) {
       try { await chrome.debugger.detach(target); } catch (e) {}
     }
