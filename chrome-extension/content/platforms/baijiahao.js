@@ -215,9 +215,9 @@
         if (m) {
           return { ok: true, method: m, message: "富文本已填充（百家号审核严格，发布前检查导流内容）" };
         }
-        return clipboardFallback(p.markdown, p.html, "百家号编辑器填充失败，内容已复制，请手动粘贴");
+        return clipboardFallback(p.markdown, p.html, "百家号编辑器填充失败" + (typeof lastCdpDiag !== "undefined" && lastCdpDiag ? "｜" + lastCdpDiag : "") + "，内容已复制，请手动粘贴");
       }
-      return clipboardFallback(p.markdown, p.html, "未能进入百家号编辑器，内容已复制，请手动发布");
+      return clipboardFallback(p.markdown, p.html, "未能进入百家号编辑器" + (typeof lastCdpDiag !== "undefined" && lastCdpDiag ? "｜" + lastCdpDiag : "") + "，内容已复制，请手动发布");
         }
       })(p, phase);
     },

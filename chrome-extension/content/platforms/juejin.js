@@ -43,7 +43,7 @@
         }
         const curLen = ((editor.textContent || editor.value || "") + "").length;
         return clipboardFallback(p.markdown, null,
-          "掘金填充失败（编辑器已找到，合成粘贴与 CDP 键入均未写入，当前编辑器字数 " + curLen + "），Markdown 已复制，请手动粘贴");
+          "掘金填充失败（编辑器已找到，合成粘贴与 CDP 键入均未写入，当前编辑器字数 " + curLen + (typeof lastCdpDiag !== "undefined" && lastCdpDiag ? "｜" + lastCdpDiag : "") + "），Markdown 已复制，请手动粘贴");
       }
       return clipboardFallback(p.markdown, null, "掘金编辑器未定位到（可能页面结构变化），Markdown 已复制，请手动粘贴");
         }

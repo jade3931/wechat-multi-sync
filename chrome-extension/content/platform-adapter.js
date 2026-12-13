@@ -244,7 +244,9 @@
 
   // CDP 真实输入正文兜底：合成 paste/execCommand 被编辑器忽略（CSDN/掘金/百家号
   // 实测）时，用真实鼠标点击聚焦 → 全选替换 → Input.insertText（同真实键盘）
+  // 失败原因写入 WMS.lastCdpDiag（如「另一调试器已附加」= 用户开着 F12）
   async function cdpFillElement(el, text, minLen, frameEl) {
+    try { window.WMS.lastCdpDiag = ""; } catch (e) {}
     const r = el.getBoundingClientRect();
     // 编辑器在 iframe 里时，坐标要加上 iframe 相对视口的偏移
     let ox = 0, oy = 0;
@@ -274,6 +276,11 @@
     if (res.ok && len >= (minLen || Math.min(50, Math.max(20, Math.floor(text.length / 4))))) {
       return "cdp-insert";
     }
+    try {
+      window.WMS.lastCdpDiag = res.ok
+        ? "CDP 键入完成但字数校验未过（当前 " + len + " 字）"
+        : "CDP 失败: " + (res.error || "无响应") + "（若开着 F12 开发者工具请关闭——会抢占调试通道）";
+    } catch (e) {}
     return null;
   }
 
@@ -948,7 +955,7 @@
 
   // ---------- 运行入口 ----------
   // 适配器版本号：附在每条结果消息里，用于确认页面运行的是哪一版代码
-  const ADAPTER_VERSION = "0.7.4";
+  const ADAPTER_VERSION = "0.7.5";
 
   // 页面内诊断日志：应用户要求不再在页面上显示打印框，仅输出到控制台
   // （F12 → Console 可看完整日志；后台声明阶段会用 CDP Runtime.consoleAPICalled 同步）

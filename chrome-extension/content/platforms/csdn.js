@@ -100,7 +100,7 @@
           return { ok: titleOk, method: m, message: titleOk ? "Markdown 已填充（表格/代码块原生支持）" : "正文已填，标题需手动填写" };
         }
       }
-      return clipboardFallback(p.markdown, null, "未定位到 CSDN 编辑器或填充失败" + tabNote + "，Markdown 已复制，请手动粘贴");
+      return clipboardFallback(p.markdown, null, "未定位到 CSDN 编辑器或填充失败" + tabNote + (typeof lastCdpDiag !== "undefined" && lastCdpDiag ? "｜" + lastCdpDiag : "") + "，Markdown 已复制，请手动粘贴");
         }
       })(p, phase);
     },
