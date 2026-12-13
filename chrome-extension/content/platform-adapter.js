@@ -625,50 +625,80 @@
 
   // 图片序列 → 短视频（webm）：每图约 2.5 秒，带淡入淡出。返回 dataURL
   // 注意：需要页签在前台（background 对抖音页签 active:true），否则定时器被节流
-  // 合成轻音乐 BGM（纯 WebAudio 生成，无版权问题）：
-  // C→G→Am→F 琶音循环 + 低八度衬底，正弦波 + 指数衰减，音量 0.12 很轻
+  // 纯 PCM 合成轻音乐 BGM（WebCodecs MediaStreamTrackGenerator + AudioData）：
+  // 不经过 AudioContext，因此不受浏览器自动播放策略限制——扩展开的页签
+  // 没有用户手势也能全自动出声。C→G→Am→F 琶音 + 低八度衬底，音量 0.12 很轻
   function createBgmStream(durationSec) {
     try {
-      const AC = window.AudioContext || window.webkitAudioContext;
-      if (!AC) return null;
-      const ac = new AC();
-      const dest = ac.createMediaStreamDestination();
-      const master = ac.createGain();
-      master.gain.value = 0.12;
-      master.connect(dest);
+      if (
+        typeof MediaStreamTrackGenerator === "undefined" ||
+        typeof AudioData === "undefined"
+      ) {
+        overlayLog("BGM：环境不支持 MediaStreamTrackGenerator，本次无声");
+        return null;
+      }
+      const SR = 44100;
+      const gen = new MediaStreamTrackGenerator({ kind: "audio" });
+      const writer = gen.writable.getWriter();
       const chords = [
         [261.63, 329.63, 392.0], // C
         [196.0, 246.94, 293.66], // G
         [220.0, 261.63, 329.63], // Am
         [174.61, 220.0, 261.63], // F
       ];
-      const beat = 0.5;
-      const t0 = ac.currentTime + 0.05;
-      let t = t0;
-      let ci = 0;
-      while (t < t0 + durationSec) {
-        const chord = chords[ci++ % chords.length];
-        for (let n = 0; n < 3; n++) {
-          const notes = [chord[n], chord[(n + 1) % 3] / 2]; // 琶音 + 低八度衬底
-          for (const f of notes) {
-            const osc = ac.createOscillator();
-            const g = ac.createGain();
-            osc.type = "sine";
-            osc.frequency.value = f;
-            g.gain.setValueAtTime(0.0001, t);
-            g.gain.exponentialRampToValueAtTime(0.5, t + 0.02);
-            g.gain.exponentialRampToValueAtTime(0.0001, t + beat * 0.95);
-            osc.connect(g);
-            g.connect(master);
-            osc.start(t);
-            osc.stop(t + beat);
-          }
-          t += beat;
-          if (t >= t0 + durationSec) break;
+      const beat = 0.5; // 每拍 0.5 秒
+      const totalFrames = Math.ceil(durationSec * SR);
+      const GAIN = 0.12;
+      let framePos = 0;
+      let stopped = false;
+      // 直接手写样本：每拍一个琶音音符（指数衰减）+ 低八度持续衬底
+      const genChunk = (start, n) => {
+        const data = new Float32Array(n);
+        for (let i = 0; i < n; i++) {
+          const t = (start + i) / SR;
+          const bi = Math.floor(t / beat);
+          const nt = t - bi * beat;
+          const chord = chords[bi % chords.length];
+          const f = chord[bi % 3];
+          const env = Math.exp(-nt * 6);
+          data[i] =
+            GAIN *
+            (Math.sin(2 * Math.PI * f * nt) * env * 0.6 +
+              Math.sin(2 * Math.PI * (f / 2) * nt) * 0.4);
         }
-      }
-      return { stream: dest.stream, ctx: ac, stop: () => { try { ac.close(); } catch (e) {} } };
+        return data;
+      };
+      // 按实时节奏推进写入（略快于实时 ~15%，防 MediaRecorder 侧欠载）
+      const feed = async () => {
+        const CHUNK = 4096;
+        while (framePos < totalFrames && !stopped) {
+          const n = Math.min(CHUNK, totalFrames - framePos);
+          const ad = new AudioData({
+            format: "f32-planar",
+            sampleRate: SR,
+            numberOfFrames: n,
+            numberOfChannels: 1,
+            timestamp: Math.round((framePos / SR) * 1e6),
+            data: genChunk(framePos, n),
+          });
+          await writer.write(ad);
+          framePos += n;
+          await sleep((n / SR) * 1000 * 0.85);
+        }
+        if (!stopped) {
+          try { await writer.close(); } catch (e) {}
+        }
+      };
+      feed().catch(() => {});
+      return {
+        track: gen,
+        stop: () => {
+          stopped = true;
+          try { gen.stop(); } catch (e) {}
+        },
+      };
     } catch (e) {
+      overlayLog("BGM 合成初始化失败：" + e.message);
       return null;
     }
   }
@@ -750,10 +780,8 @@
       if (withAudio) {
         try {
           bgm = createBgmStream(imgs.length * secPerImage + 1);
-          if (bgm && bgm.stream.getAudioTracks().length) {
-            // 自动播放策略下 AudioContext 可能是 suspended，尝试恢复
-            try { bgm.ctx && bgm.ctx.resume && bgm.ctx.resume(); } catch (e) {}
-            bgm.stream.getAudioTracks().forEach((tr) => stream.addTrack(tr));
+          if (bgm && bgm.track && bgm.track.readyState === "live") {
+            stream.addTrack(bgm.track);
           } else {
             bgm = null;
           }
@@ -811,11 +839,11 @@
       return { dataUrl, blob };
     };
 
-    // 先按需带 BGM 录制（allowBgm=true 表示用户已在页面上点击过，AudioContext
-    // 可正常启动）；失败自动降级为无音轨重录一次
-    let result = allowBgm ? await recordOnce(true) : null;
+    // 先带 BGM 录制（WebCodecs 纯 PCM 合成，无需用户手势，全自动）；
+    // 失败自动降级为无音轨重录一次
+    let result = await recordOnce(true);
     if (!result) {
-      if (allowBgm) overlayLog("带音轨录制失败，降级为无音轨重录...");
+      overlayLog("带音轨录制失败，降级为无音轨重录...");
       result = await recordOnce(false);
     }
     clearInterval(hb);
@@ -1599,25 +1627,9 @@
 
       let videoDataURL = null;
       try {
-        // BGM 需要用户手势（浏览器自动播放策略）：扩展开的页签没有手势，
-        // AudioContext suspended 导致音轨 0 字节。页签在前台，显示按钮等
-        // 用户点一下（10 秒），点了则合成音乐烧进视频；不点则无声录制
-        let bgmActivated = false;
-        const bgmBtn = document.createElement("button");
-        bgmBtn.textContent = "🎵 点击启用背景音乐（10秒内点击，不点则无声）";
-        bgmBtn.style.cssText =
-          "position:fixed;top:8px;right:8px;z-index:2147483647;padding:12px 20px;font-size:15px;background:#fe2c55;color:#fff;border:none;border-radius:8px;cursor:pointer;box-shadow:0 2px 10px rgba(0,0,0,.4)";
-        bgmBtn.onclick = () => {
-          bgmActivated = true;
-          bgmBtn.remove();
-        };
-        document.body.appendChild(bgmBtn);
-        say("等待背景音乐授权（点击右上角红色按钮启用，10 秒后自动跳过）...");
-        const bgmT0 = Date.now();
-        while (!bgmActivated && Date.now() - bgmT0 < 10000) await sleep(300);
-        if (!bgmActivated && bgmBtn.parentNode) bgmBtn.remove();
-        overlayLog(bgmActivated ? "背景音乐已启用（用户手势）" : "未点击按钮，本次录制无声");
-        videoDataURL = await imagesToVideo(imgs, 2.5, bgmActivated);
+        // BGM 通过 WebCodecs 纯 PCM 合成，不依赖 AudioContext/用户手势，
+        // 全自动出声；环境不支持时 imagesToVideo 内部自动降级无声录制
+        videoDataURL = await imagesToVideo(imgs, 2.5, true);
       } catch (e) {
         overlayLog("视频合成抛错：" + (e && e.stack ? e.stack.split("\n")[0] : e));
       }
@@ -1660,7 +1672,7 @@
             ok: true,
             method: "douyin-video",
             caption: safeCaption, // 供后台 CDP 描述修复使用
-            message: `短视频已上传（${imgs.length} 个画面串成，约 ${Math.round(imgs.length * 2.5)} 秒${bgmActivated ? "，已含背景音乐" : "，无声（下次同步时点击页面上红色「🎵启用背景音乐」按钮即可）"}），视频已自动下载到「下载」目录可先试播；描述 ${safeCaption.length} 字（CDP 防AI改写）${nameOk ? "、作品名称已填" : ""}；${filled ? "描述填充完成" : "描述填充失败请手动粘贴"}，请确认后手动点击发布`,
+            message: `短视频已上传（${imgs.length} 个画面串成，约 ${Math.round(imgs.length * 2.5)} 秒，自动合成背景音乐，若无声则环境不支持），视频已自动下载到「下载」目录可先试播；描述 ${safeCaption.length} 字（CDP 防AI改写）${nameOk ? "、作品名称已填" : ""}；${filled ? "描述填充完成" : "描述填充失败请手动粘贴"}，请确认后手动点击发布`,
           };
         }
       }
@@ -1704,7 +1716,7 @@
 
   // ---------- 运行入口 ----------
   // 适配器版本号：附在每条结果消息里，用于确认页面运行的是哪一版代码
-  const ADAPTER_VERSION = "0.5.7";
+  const ADAPTER_VERSION = "0.5.8";
 
   // 页面内诊断浮层：每步与报错实时显示在页面左上角（黑底绿字），
   // 远程调试时直接读 DOM 即可知道卡在哪一步，不依赖弹窗日志
