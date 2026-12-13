@@ -469,26 +469,59 @@ async function cdpFixDouyinDesc(tabId, caption) {
 // 这里在后台一次 attach 内完成：快照 → 真实点击选中 → 对比 DOM 确认选中
 // → 点确定 → 验证弹窗关闭，每一步都有 DOM 证据
 const DY_DECL_SNAP = `(function(){
-  const TEXT = "内容为个人观点或见解";
-  const vis = (e) => e && e.getBoundingClientRect().width > 0;
-  const leaf = Array.from(document.querySelectorAll("div, span, p, label, li"))
+  var TEXT = "内容为个人观点或见解";
+  function vis(e) {
+    if (!e) return false;
+    var r = e.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return false;
+    var cs = getComputedStyle(e);
+    return cs.display !== "none" && cs.visibility !== "hidden" && cs.opacity !== "0";
+  }
+  var leaf = Array.from(document.querySelectorAll("div, span, p, label, li"))
     .find(function(e){ return e.children.length === 0 && (e.textContent||"").trim() === TEXT && vis(e); }) || null;
   if (!leaf) return { found: false };
-  const lr = leaf.getBoundingClientRect();
-  var row = null, rowRect = null, rowCls = "";
-  var el = leaf.parentElement;
-  for (var i = 0; i < 4 && el; i++) {
-    var rr = el.getBoundingClientRect();
-    if (rr.height > 30 && rr.height < 140) { row = el; rowRect = rr; rowCls = el.className || ""; break; }
+  var lr = leaf.getBoundingClientRect();
+  var lc = { x: lr.left + lr.width/2, y: lr.top + lr.height/2 };
+  // 弹窗容器：从选项叶子向上找第一个同时包含「确定」「取消」的祖先，
+  // 确定按钮只在该容器内找——页面上可能有其它弹窗的同名按钮（v0.6.8 前
+  // 全局找第一个「确定」，坐标点错位置导致弹窗关不掉）
+  var dlg = null, el = leaf.parentElement;
+  for (var i = 0; i < 10 && el && el !== document.body; i++) {
+    var t = el.textContent || "";
+    if (t.indexOf("确定") >= 0 && t.indexOf("取消") >= 0) { dlg = el; break; }
     el = el.parentElement;
   }
+  var root = dlg || document;
+  var ok = Array.from(root.querySelectorAll("button, div, span")).find(function(e){
+    return e.children.length === 0 && (e.textContent||"").trim() === "确定" &&
+      e.getBoundingClientRect().width > 40 && e.getBoundingClientRect().height > 20 && vis(e);
+  }) || null;
+  if (!ok) {
+    // 兜底：全局可见「确定」里选离选项文字最近的（其它弹窗的确定可能在 DOM 里但视觉隐藏）
+    var cands = Array.from(document.querySelectorAll("button, div, span")).filter(function(e){
+      return e.children.length === 0 && (e.textContent||"").trim() === "确定" &&
+        e.getBoundingClientRect().width > 40 && vis(e);
+    });
+    var best = null, bd = 1e9;
+    cands.forEach(function(e){
+      var r = e.getBoundingClientRect();
+      var d = Math.abs(r.left + r.width/2 - lc.x) + Math.abs(r.top + r.height/2 - lc.y);
+      if (d < bd) { bd = d; best = e; }
+    });
+    ok = best;
+  }
+  var row = null, rowRect = null, rowCls = "";
+  var el2 = leaf.parentElement;
+  for (var j = 0; j < 4 && el2; j++) {
+    var rr = el2.getBoundingClientRect();
+    if (rr.height > 30 && rr.height < 140) { row = el2; rowRect = rr; rowCls = el2.className || ""; break; }
+    el2 = el2.parentElement;
+  }
   var radio = row && row.querySelector ? row.querySelector('input[type="radio"]') : null;
-  var ok = Array.from(document.querySelectorAll("button, div, span"))
-    .find(function(e){ return e.children.length === 0 && (e.textContent||"").trim() === "确定" &&
-      e.getBoundingClientRect().width > 40 && e.getBoundingClientRect().height > 20; }) || null;
   return {
     found: true,
-    leaf: { x: lr.left + lr.width/2, y: lr.top + lr.height/2 },
+    leaf: lc,
+    dlgFound: !!dlg,
     row: rowRect ? {
       left: { x: rowRect.left + 20, y: rowRect.top + rowRect.height/2 },
       center: { x: rowRect.left + rowRect.width/2, y: rowRect.top + rowRect.height/2 }
@@ -498,9 +531,13 @@ const DY_DECL_SNAP = `(function(){
     ok: ok ? (function(){
       var or = ok.getBoundingClientRect();
       var b = ok.closest("button") || ok;
+      var ox = or.left + or.width/2, oy = or.top + or.height/2;
+      // 遮挡诊断：该坐标上实际最顶层的元素是谁（若不是按钮本身说明被盖住/坐标错）
+      var hit = document.elementFromPoint(ox, oy);
       return {
-        x: or.left + or.width/2, y: or.top + or.height/2,
-        disabled: !!(b.disabled || b.getAttribute("aria-disabled") === "true" || /disabled/i.test(b.className || ""))
+        x: ox, y: oy,
+        disabled: !!(b.disabled || b.getAttribute("aria-disabled") === "true" || /disabled/i.test(b.className || "")),
+        hit: hit ? ((hit.textContent || "").trim().slice(0, 6) || "<" + hit.tagName + ">") : "null"
       };
     })() : null
   };
@@ -580,36 +617,59 @@ async function cdpFixDeclaration(tabId) {
   };
   // 在一个 frame 里完成：快照 → 逐候选点真实点击 → DOM 对比确认选中
   // → 点确定 → 验证弹窗关闭；返回 { handled, selected }
-  const tryFixInFrame = async (tgt) => {
+  const tryFixInFrame = async (tgt, inMain) => {
     let s = await evalOn(tgt, DY_DECL_SNAP);
     if (!s || !s.found) return { handled: false, selected: false };
+    if (inMain) {
+      await diag(
+        "快照: 弹窗容器=" + (s.dlgFound ? "有" : "无(全局兜底)") +
+        " 确定按钮disabled=" + (s.ok ? s.ok.disabled : "无按钮") +
+        " hit=" + (s.ok ? s.ok.hit : "-")
+      );
+    }
     const sig = (st) => st.rowCls + "|" + (st.radioChecked === null ? "" : st.radioChecked);
     const before = sig(s);
     const pts = [s.leaf, s.row && s.row.left, s.row && s.row.center].filter(Boolean);
     let selected = false;
-    for (const pt of pts) {
-      await mouseClickOn(tgt, pt.x, pt.y);
-      await sleepMs(1000);
-      const s2 = await evalOn(tgt, DY_DECL_SNAP);
-      if (!s2 || !s2.found) {
-        closed = true;
-        return { handled: true, selected: true };
-      }
-      s = s2;
-      if (sig(s2) !== before || (s2.ok && !s2.ok.disabled)) {
-        selected = true;
-        break;
+    // 选中循环最多 2 轮（每轮 3 个候选点），点击后以 DOM 变化/确定解禁为准
+    for (let cycle = 0; cycle < 2 && !selected && !closed; cycle++) {
+      for (const pt of pts) {
+        await mouseClickOn(tgt, pt.x, pt.y);
+        await sleepMs(1000);
+        const s2 = await evalOn(tgt, DY_DECL_SNAP);
+        if (!s2 || !s2.found) {
+          closed = true;
+          return { handled: true, selected: true };
+        }
+        s = s2;
+        if (sig(s2) !== before || (s2.ok && !s2.ok.disabled)) {
+          selected = true;
+          break;
+        }
       }
     }
-    // 点确定直到弹窗关闭（最多 3 次），关闭以「选项元素不可见」为准
-    for (let i = 0; i < 3 && !closed; i++) {
+    if (inMain) {
+      await diag(
+        "选中: " + (selected ? "已选中" : "未确认") +
+        " 确定disabled=" + (s.ok ? s.ok.disabled : "?") +
+        " 行class=" + String(s.rowCls || "").slice(0, 40)
+      );
+    }
+    // 点确定直到弹窗关闭（最多 4 次），关闭以「选项元素不可见」为准
+    for (let i = 0; i < 4 && !closed; i++) {
       if (s && s.ok) {
         await mouseClickOn(tgt, s.ok.x, s.ok.y);
         await sleepMs(1400);
       }
       const s3 = await evalOn(tgt, DY_DECL_SNAP);
-      if (!s3 || !s3.found) closed = true;
-      else s = s3;
+      if (!s3 || !s3.found) {
+        closed = true;
+        break;
+      }
+      s = s3;
+      if (inMain && i < 3) {
+        await diag("第" + (i + 1) + "次点确定后仍开着 hit=" + (s.ok ? s.ok.hit : "?") + " disabled=" + (s.ok ? s.ok.disabled : "?"));
+      }
     }
     return { handled: true, selected };
   };
@@ -645,7 +705,7 @@ async function cdpFixDeclaration(tabId) {
         const tgt = await usableTarget(f);
         if (!tgt) continue;
         try {
-          const r = await tryFixInFrame(tgt);
+          const r = await tryFixInFrame(tgt, f.label === "主页面");
           if (r.handled) {
             handled = true;
             selected = r.selected;
