@@ -222,6 +222,26 @@
     return acc;
   }
 
+  // CDP 真实点击元素中心（合成点击被页面忽略时使用，如 CSDN 的 Markdown 页签）
+  async function cdpClickEl(el) {
+    if (!el) return false;
+    const r = el.getBoundingClientRect();
+    if (!r || r.width <= 0 || r.height <= 0) return false;
+    return await new Promise((resolve) => {
+      try {
+        chrome.runtime.sendMessage(
+          { type: "cdp-click", x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) },
+          (rr) => {
+            void chrome.runtime.lastError;
+            resolve(!!(rr && rr.ok));
+          }
+        );
+      } catch (e) {
+        resolve(false);
+      }
+    });
+  }
+
   // CDP 真实输入正文兜底：合成 paste/execCommand 被编辑器忽略（CSDN/掘金/百家号
   // 实测）时，用真实鼠标点击聚焦 → 全选替换 → Input.insertText（同真实键盘）
   async function cdpFillElement(el, text, minLen, frameEl) {
@@ -925,7 +945,7 @@
 
   // ---------- 运行入口 ----------
   // 适配器版本号：附在每条结果消息里，用于确认页面运行的是哪一版代码
-  const ADAPTER_VERSION = "0.7.1";
+  const ADAPTER_VERSION = "0.7.2";
 
   // 页面内诊断日志：应用户要求不再在页面上显示打印框，仅输出到控制台
   // （F12 → Console 可看完整日志；后台声明阶段会用 CDP Runtime.consoleAPICalled 同步）
@@ -958,6 +978,7 @@
     deepEditables,
     cdpFillElement,
     cdpFillEditor,
+    cdpClickEl,
     fillCodeEditor,
     uploadImages,
     flattenTables,
