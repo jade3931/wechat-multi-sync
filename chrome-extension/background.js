@@ -918,7 +918,7 @@ async function cdpClickAt(tabId, x, y) {
 // 实测：CSDN 新编辑器会忽略内容脚本的合成 paste/execCommand（isTrusted=false），
 // 导致正文空白。改用 CDP 真实输入：真实鼠标点击聚焦 → 全选 → Input.insertText，
 // 走浏览器真实输入管线，编辑器无法区分于人工操作。
-async function cdpFillBody(tabId, x, y, text) {
+async function cdpFillBody(tabId, x, y, text, noClick) {
   const target = { tabId };
   let attached = false;
   const key = (type, opts) =>
@@ -926,11 +926,14 @@ async function cdpFillBody(tabId, x, y, text) {
   try {
     await chrome.debugger.attach(target, "1.3");
     attached = true;
-    // 真实点击编辑器位置聚焦
-    const mOpts = { x: Math.round(x), y: Math.round(y), button: "left", clickCount: 1 };
-    await chrome.debugger.sendCommand(target, "Input.dispatchMouseEvent", { type: "mousePressed", ...mOpts });
-    await chrome.debugger.sendCommand(target, "Input.dispatchMouseEvent", { type: "mouseReleased", ...mOpts });
-    await new Promise((r) => setTimeout(r, 500));
+    // 真实点击编辑器位置聚焦（noClick 模式跳过：子 frame/跨域 iframe 的
+    // rect 与主页面视口有偏移，坐标点击会点错位置；依赖内容脚本已 focus）
+    if (!noClick) {
+      const mOpts = { x: Math.round(x), y: Math.round(y), button: "left", clickCount: 1 };
+      await chrome.debugger.sendCommand(target, "Input.dispatchMouseEvent", { type: "mousePressed", ...mOpts });
+      await chrome.debugger.sendCommand(target, "Input.dispatchMouseEvent", { type: "mouseReleased", ...mOpts });
+      await new Promise((r) => setTimeout(r, 500));
+    }
     // 全选（Windows: Ctrl+A，macOS: Cmd+A），后续 insertText 会替换选中内容
     const mods = [
       { modifiers: 2, key: "a", code: "KeyA", windowsVirtualKeyCode: 65 }, // Ctrl+A
@@ -1001,7 +1004,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true; // 异步响应
   }
   if (msg.type === "cdp-fill-text" && sender.tab) {
-    cdpFillBody(sender.tab.id, msg.x, msg.y, msg.text).then((r) => sendResponse(r));
+    cdpFillBody(sender.tab.id, msg.x, msg.y, msg.text, msg.noClick).then((r) => sendResponse(r));
     return true; // 异步响应
   }
   return false;

@@ -273,40 +273,61 @@
   // 失败原因写入 WMS.lastCdpDiag（如「另一调试器已附加」= 用户开着 F12）
   async function cdpFillElement(el, text, minLen, frameEl) {
     try { window.WMS.lastCdpDiag = ""; } catch (e) {}
-    const r = el.getBoundingClientRect();
-    // 编辑器在 iframe 里时，坐标要加上 iframe 相对视口的偏移
-    let ox = 0, oy = 0;
-    if (frameEl) {
-      const fr = frameEl.getBoundingClientRect();
-      ox = fr.left;
-      oy = fr.top;
-    }
-    if (!r || (r.width <= 0 && !frameEl)) return null;
-    const cx = ox + r.left + Math.min(r.width / 2, 300);
-    const cy = oy + r.top + Math.min(r.height / 2, 150);
-    const res = await new Promise((resolve) => {
-      try {
-        chrome.runtime.sendMessage(
-          { type: "cdp-fill-text", x: Math.round(cx), y: Math.round(cy), text },
-          (rr) => {
-            void chrome.runtime.lastError;
-            resolve(rr || { ok: false });
+    const minOk = minLen || Math.min(50, Math.max(20, Math.floor(text.length / 4)));
+    // 两段式：① el.focus() + 无点击键入（跨域 iframe 里坐标偏移不可知，
+    // 坐标点击必然点错位置——focus 是子 frame 唯一可靠的聚焦方式）
+    // ② 失败再退回坐标点击（主 frame 元素坐标准确）
+    for (const mode of ["focus", "click"]) {
+      let x = 0, y = 0, noClick = false;
+      if (mode === "focus") {
+        // 聚焦模式：content script 侧 focus（子 frame 可靠），后台不点鼠标
+        try { el.focus({ preventScroll: false }); } catch (e) {}
+        try {
+          const sel = window.getSelection();
+          if (sel) {
+            const rg = document.createRange();
+            rg.selectNodeContents(el);
+            rg.collapse(false);
+            sel.removeAllRanges();
+            sel.addRange(rg);
           }
-        );
-      } catch (e) {
-        resolve({ ok: false });
+        } catch (e) {}
+        noClick = true;
+      } else {
+        // 坐标点击模式：主 frame 元素（或带 iframe 偏移）计算真实视口坐标
+        const r = el.getBoundingClientRect();
+        let ox = 0, oy = 0;
+        if (frameEl) {
+          const fr = frameEl.getBoundingClientRect();
+          ox = fr.left;
+          oy = fr.top;
+        }
+        if (!r || (r.width <= 0 && !frameEl)) break; // 无有效坐标，放弃
+        x = ox + r.left + Math.min(r.width / 2, 300);
+        y = oy + r.top + Math.min(r.height / 2, 150);
       }
-    });
-    await sleep(2000);
-    const len = ((el.textContent || el.value || "") + "").length;
-    if (res.ok && len >= (minLen || Math.min(50, Math.max(20, Math.floor(text.length / 4))))) {
-      return "cdp-insert";
+      const res = await new Promise((resolve) => {
+        try {
+          chrome.runtime.sendMessage(
+            { type: "cdp-fill-text", x: Math.round(x), y: Math.round(y), text, noClick },
+            (rr) => {
+              void chrome.runtime.lastError;
+              resolve(rr || { ok: false });
+            }
+          );
+        } catch (e) {
+          resolve({ ok: false });
+        }
+      });
+      await sleep(2000);
+      const len = ((el.textContent || el.value || "") + "").length;
+      if (res.ok && len >= minOk) return "cdp-insert";
+      try {
+        window.WMS.lastCdpDiag = res.ok
+          ? "CDP 键入完成但字数校验未过（当前 " + len + " 字，" + mode + " 模式）"
+          : "CDP 失败: " + (res.error || "无响应") + "（若开着 F12 开发者工具请关闭——会抢占调试通道）";
+      } catch (e) {}
     }
-    try {
-      window.WMS.lastCdpDiag = res.ok
-        ? "CDP 键入完成但字数校验未过（当前 " + len + " 字）"
-        : "CDP 失败: " + (res.error || "无响应") + "（若开着 F12 开发者工具请关闭——会抢占调试通道）";
-    } catch (e) {}
     return null;
   }
 
@@ -347,7 +368,7 @@
       // 方式 1：合成 paste 事件（先点击聚焦，CM6 需要焦点才响应）
       try { el.click(); } catch (e) {}
       el.focus();
-      pasteData(el, null, text);
+      try { pasteData(el, null, text); } catch (e) {} // 不让合成粘贴抛错中断 CDP 兜底
       await sleep(1800);
       if (len(el) >= okLen) {
         await sleep(2500); // 再等一会，确认内容没被编辑器重挂载清空
@@ -981,7 +1002,7 @@
 
   // ---------- 运行入口 ----------
   // 适配器版本号：附在每条结果消息里，用于确认页面运行的是哪一版代码
-  const ADAPTER_VERSION = "0.7.8";
+  const ADAPTER_VERSION = "0.7.9";
 
   // 页面内诊断日志：应用户要求不再在页面上显示打印框，仅输出到控制台
   // （F12 → Console 可看完整日志；后台声明阶段会用 CDP Runtime.consoleAPICalled 同步）
