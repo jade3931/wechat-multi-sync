@@ -88,7 +88,8 @@
         if (m) {
           return { ok: true, method: m, message: "已填充（发布前请选分类和标签）" };
         }
-        const finLen2 = (() => { const e2 = findEd(); return e2 ? ((e2.textContent || e2.value || "") + "").length : 0; })();
+        const finEditor = findEd();
+        const finLen2 = finEditor ? ((finEditor.textContent || finEditor.value || "") + "").length : 0;
         return clipboardFallback(p.markdown, null,
           "掘金填充失败（编辑器重挂载期间合成粘贴与 CDP 键入均未写入，当前编辑器字数 " + finLen2 + (typeof lastCdpDiag !== "undefined" && lastCdpDiag ? "｜" + lastCdpDiag : "") + "），Markdown 已复制，请手动粘贴");
       }
