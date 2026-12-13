@@ -1035,7 +1035,7 @@ async function cdpFillFrames(tabId, kind, payload) {
 
     for (let round = 0; round < 2; round++) {
       const frames = await collect();
-      if (kind === "csdn") {
+      if (kind === "csdn" || kind === "juejin") {
         const hit = pickCsdn(frames);
         if (hit) {
           progress("CDP 逐框填充：定位到编辑器（" + hit.c.w + "×" + hit.c.h + "），真实键入正文...");
@@ -1044,10 +1044,17 @@ async function cdpFillFrames(tabId, kind, payload) {
           const r1 = await fillOne(hit.f.tgt, hit.c.i, text, minOk);
           if (r1.ok) {
             await clearOverlays(frames);
-            await showOkOverlay("CSDN 填充成功：正文已用 CDP 真实键入写入编辑器（此前红色提示是切换页签前的误报，可忽略）");
-            return { ok: true, method: "cdp-frames", message: "正文已用 CDP 真实键入写入 CSDN 编辑器（Markdown 语法保留）" };
+            await showOkOverlay(
+              (kind === "csdn" ? "CSDN" : "掘金") +
+              " 填充成功：正文已用 CDP 真实键入写入编辑器（此前红色提示是重挂载期间的误报，可忽略）"
+            );
+            return {
+              ok: true,
+              method: "cdp-frames",
+              message: "正文已用 CDP 真实键入写入 " + (kind === "csdn" ? "CSDN" : "掘金") + " 编辑器（Markdown 语法保留）",
+            };
           }
-        } else if (frames.length && round === 0) {
+        } else if (kind === "csdn" && frames.length && round === 0) {
           // 编辑器不可见 → 可能停在预览页签：找 Markdown 页签真实点击后重扫
           const tabFrame = frames.find((f) => f.snap && f.snap.tab);
           if (tabFrame) {
@@ -1123,7 +1130,7 @@ async function publishToPlatform(platformId, payload) {
     await waitForTab(tab.id, 30000);
     await new Promise((r) => setTimeout(r, 3000)); // SPA 渲染余量
     await injectAdapter(tab.id);
-    if (platformId === "csdn" || platformId === "baijiahao") {
+    if (platformId === "csdn" || platformId === "baijiahao" || platformId === "juejin") {
       await markQuietFallback(tab.id);
     }
     let r = await runFillOn(tab.id, platformId, payload);
@@ -1138,7 +1145,7 @@ async function publishToPlatform(platformId, payload) {
     // v0.8.0 CSDN/百家号终极兜底：编辑器在跨域 iframe 或对合成事件免疫的
     // 主世界 contenteditable 里，ISOLATED 内容脚本与主世界 MW 兜底都可能
     // 失效（实测正文/标题空白）——CDP 逐 frame attach 后真实键入
-    if ((!r || !r.ok || r.method === "clipboard") && (platformId === "csdn" || platformId === "baijiahao")) {
+    if ((!r || !r.ok || r.method === "clipboard") && (platformId === "csdn" || platformId === "baijiahao" || platformId === "juejin")) {
       chrome.runtime
         .sendMessage({ type: "progress", stage: "fill", message: "常规填充未生效，改用 CDP 逐框真实键入..." })
         .catch(() => {});
@@ -1169,7 +1176,7 @@ async function publishToPlatform(platformId, payload) {
       if (r.message) r.message = `自主声明：${decl.note}；` + r.message;
     }
     // v0.8.1 静默模式下最终仍失败（clipboard）→ 主 frame 补弹最终提示
-    if (r && r.method === "clipboard" && (platformId === "csdn" || platformId === "baijiahao")) {
+    if (r && r.method === "clipboard" && (platformId === "csdn" || platformId === "baijiahao" || platformId === "juejin")) {
       try {
         await chrome.scripting.executeScript({
           target: { tabId: tab.id },

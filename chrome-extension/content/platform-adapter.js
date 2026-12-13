@@ -347,10 +347,16 @@
         ? (e.value || "").length
         : (e.textContent || "").length;
     for (let attempt = 0; attempt < 3; attempt++) {
-      // 编辑器可能重挂载（如掘金创建草稿后 URL 跳转），重新定位
+      // 编辑器可能重挂载（如掘金创建草稿后 URL 跳转），重新定位。
+      // v0.8.2：重定位不到说明正在重挂载——等待后重试，绝不能用失效的
+      // 旧元素填充/校验（会白填 + 字数恒 0 误报失败）
       if (sels) {
         const again = qVisible(sels) || q(sels);
         if (again) el = again;
+        else if (attempt < 2) {
+          await sleep(800);
+          continue;
+        }
       }
       if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") {
         setNativeValue(el, text);
@@ -1005,7 +1011,7 @@
 
   // ---------- 运行入口 ----------
   // 适配器版本号：附在每条结果消息里，用于确认页面运行的是哪一版代码
-  const ADAPTER_VERSION = "0.8.1";
+  const ADAPTER_VERSION = "0.8.2";
 
   // 页面内诊断日志：应用户要求不再在页面上显示打印框，仅输出到控制台
   // （F12 → Console 可看完整日志；后台声明阶段会用 CDP Runtime.consoleAPICalled 同步）

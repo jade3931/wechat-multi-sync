@@ -7,7 +7,7 @@
   window.WMS_PLATFORMS = window.WMS_PLATFORMS || {};
   window.WMS_PLATFORMS["juejin"] = {
     id: "juejin",
-    version: "1.1.0",
+    version: "1.2.0",
     fill: function (p, phase) {
       return (async function (p, phase) {
         with (window.WMS || {}) {
@@ -39,29 +39,30 @@
       );
       if (editor) {
         say("掘金：已定位编辑器，开始填充正文...");
-        // v0.8.1 防重挂载清空（「有时成功有时空白」的根因）：草稿创建完成后
-        // 编辑器会重挂载，时机不固定——有时恰好落在填充校验之后，把已写入
-        // 的内容清空。改为「填充 → 盯梢 6 秒 → 被清则重灌」，最多 3 轮
+        // v0.8.1/v0.8.2 防重挂载（「有时成功有时空白/填好了还报错」的根因）：
+        // 草稿创建后编辑器重挂载，时机不固定——重挂载还会让校验读到旧元素
+        //（字数 0 误报失败），而草稿自动保存会把键入的内容带回新编辑器。
+        // 策略：多轮填充（每轮重新定位）+ 成功后盯梢 6 秒被清则重灌
+        // + 终判重找当前真实编辑器按字数判成功
+        const findEd = () =>
+          pickMainEditor(Array.from(document.querySelectorAll(sels.join(",")))) ||
+          qVisible(sels) ||
+          q(sels);
+        const minOk = Math.min(50, Math.max(20, Math.floor((p.markdown || "").length / 4)));
         let m = null;
-        for (let round = 0; round < 3 && !m; round++) {
-          const cur =
-            pickMainEditor(Array.from(document.querySelectorAll(sels.join(",")))) ||
-            qVisible(sels) ||
-            q(sels);
-          if (!cur) {
-            await sleep(1000);
-            continue;
+        for (let round = 0; round < 4 && !m; round++) {
+          if (round > 0) {
+            say("掘金：编辑器重挂载中，稍候重试（第 " + (round + 1) + " 轮）...");
+            await sleep(2500);
           }
-          if (round > 0) say("掘金：第 " + (round + 1) + " 轮填充...");
+          const cur = findEd();
+          if (!cur) continue; // 重挂载间隙：等下一轮，绝不用失效元素
           m = await fillCodeEditor(cur, p.markdown, sels);
           if (!m) m = await cdpFillEditor(p.markdown, sels);
           if (m) {
             for (let i = 0; i < 6; i++) {
               await sleep(1000);
-              const again =
-                pickMainEditor(Array.from(document.querySelectorAll(sels.join(",")))) ||
-                qVisible(sels) ||
-                q(sels);
+              const again = findEd();
               const len = again ? ((again.textContent || again.value || "") + "").length : 0;
               if (len < 20) {
                 say("掘金：检测到编辑器重挂载清空内容，自动重灌...");
@@ -71,6 +72,14 @@
             }
           }
         }
+        // v0.8.2 终判：重挂载 + 草稿自动保存会把已键入的内容带回新编辑器——
+        // 只要「当前真实编辑器」字数达标就算成功（此前按旧元素校验字数 0
+        // 误报失败，造成「填充成功还报错」）
+        if (!m) {
+          const fin = findEd();
+          const finLen = fin ? ((fin.textContent || fin.value || "") + "").length : 0;
+          if (finLen >= minOk) m = "remount-restored";
+        }
         // 标题同样可能因重挂载被清：填充结束后复查，空了就重写
         const titleEl2 = q(['textarea[placeholder*="标题"]', ".title-input textarea", 'input[placeholder*="标题"]']);
         if (!titleOk || !titleEl2 || ((titleEl2.value || "").trim().length < 2)) {
@@ -79,9 +88,9 @@
         if (m) {
           return { ok: true, method: m, message: "已填充（发布前请选分类和标签）" };
         }
-        const curLen = ((editor.textContent || editor.value || "") + "").length;
+        const finLen2 = (() => { const e2 = findEd(); return e2 ? ((e2.textContent || e2.value || "") + "").length : 0; })();
         return clipboardFallback(p.markdown, null,
-          "掘金填充失败（编辑器已找到，合成粘贴与 CDP 键入均未写入，当前编辑器字数 " + curLen + (typeof lastCdpDiag !== "undefined" && lastCdpDiag ? "｜" + lastCdpDiag : "") + "），Markdown 已复制，请手动粘贴");
+          "掘金填充失败（编辑器重挂载期间合成粘贴与 CDP 键入均未写入，当前编辑器字数 " + finLen2 + (typeof lastCdpDiag !== "undefined" && lastCdpDiag ? "｜" + lastCdpDiag : "") + "），Markdown 已复制，请手动粘贴");
       }
       return clipboardFallback(p.markdown, null, "掘金编辑器未定位到（可能页面结构变化），Markdown 已复制，请手动粘贴");
         }
