@@ -859,6 +859,41 @@
     } catch (e) { /* 无弹窗则忽略 */ }
   }
 
+  // v0.8.5：百家号上传完图片后停在「正文/本地上传(1)」弹窗没动静（实测）——
+  // 新版上传后必须点右下角「确定」才把图片插入正文并关闭弹窗，旧版是自动
+  // 插图。「确定」按钮常带计数后缀（「确定 (1)」），精确匹配点不中——
+  // 改为匹配 确定/确认 开头（允许短后缀），取最内层可见元素真实点击；
+  // 弹窗未关闭自动重试一次
+  async function confirmBjhUploadDialog() {
+    const findBtn = () => {
+      const cands = Array.from(document.querySelectorAll("button, div, span, a")).filter((e) => {
+        const r = e.getBoundingClientRect();
+        if (r.width <= 0 || r.height <= 0) return false;
+        const t = (e.textContent || "").trim();
+        return /^确[定认]/.test(t) && t.length <= 12 && !e.querySelector("button");
+      });
+      if (!cands.length) return null;
+      return cands.find((e) => !cands.some((c) => c !== e && e.contains(c))) || cands[0];
+    };
+    const dialogStillOpen = () =>
+      Array.from(document.querySelectorAll("div, span")).some((e) => {
+        const r = e.getBoundingClientRect();
+        return r.width > 200 && r.height > 100 && /^正文\/本地上传/.test((e.textContent || "").trim().slice(0, 10));
+      });
+    const btn = await waitFor(findBtn, 5000);
+    if (!btn) return false;
+    realClick(btn);
+    await sleep(2000);
+    if (dialogStillOpen()) {
+      const btn2 = findBtn();
+      if (btn2) {
+        realClick(btn2.closest("button") || btn2);
+        await sleep(2000);
+      }
+    }
+    return !dialogStillOpen();
+  }
+
   // 百家号：上传图片（编辑器插图入口 + 封面入口都试）。
   // 关键：只认 accept 含 image 的 file input——百家号编辑器有视频上传的
   // 通用 input[type=file]，把图片塞进去会弹「视频格式不正确」错误
@@ -896,6 +931,8 @@
       await sleep(4000);
       // 误传失败（如弹「格式不正确」）就关弹窗，不计入成功
       if (uploaded > 0 && !(document.body.textContent || "").includes("格式不正确")) {
+        // v0.8.5：新版上传后停在「本地上传」弹窗，必须点「确定」才插图并关闭
+        await confirmBjhUploadDialog();
         return uploaded;
       }
       dismissBjhErrorDialog();
@@ -917,6 +954,8 @@
         if (coverInput) {
           uploaded = await uploadImages(coverInput, [imgs[0]], 1);
           await sleep(2000);
+          // 封面弹窗同理：上传后点「确定」确认选择
+          await confirmBjhUploadDialog();
         }
       }
     } catch (e) { /* 封面选填 */ }
@@ -1011,7 +1050,7 @@
 
   // ---------- 运行入口 ----------
   // 适配器版本号：附在每条结果消息里，用于确认页面运行的是哪一版代码
-  const ADAPTER_VERSION = "0.8.4";
+  const ADAPTER_VERSION = "0.8.5";
 
   // 页面内诊断日志：应用户要求不再在页面上显示打印框，仅输出到控制台
   // （F12 → Console 可看完整日志；后台声明阶段会用 CDP Runtime.consoleAPICalled 同步）
