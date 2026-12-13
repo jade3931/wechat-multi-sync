@@ -224,7 +224,8 @@ async function mwFillBaijiahao(p) {
     for (let i = 0; i < 20 && !(title && body); i++) {
       const eds = Array.from(document.querySelectorAll("[contenteditable='true']")).filter((e) => {
         const r = e.getBoundingClientRect();
-        if (r.width <= 200 || r.height <= 40) return false;
+        // v0.8.3：空态编辑框只有一行高，旧阈值 h>40 会把空标题/空正文全误杀
+        if (r.width <= 200 || r.height <= 20) return false;
         // v0.8.0 修复：[class*='panel'] 会误杀外层容器类名含 panel 的真编辑器
         const panel = e.closest("[class*='assistant'], [class*='helper']");
         return !/assistant|助手|ai-creator|ai[-_]panel|ai[-_]tool|chat/i.test(String(e.className) + " " + ((panel && panel.className) || ""));
@@ -834,8 +835,9 @@ const CDPF_SNAP = `(function(){
       var e = all[i];
       var r = e.getBoundingClientRect();
       var isField = e.tagName === "TEXTAREA" || e.tagName === "INPUT";
-      // 输入框（标题可能是 input）允许更矮的尺寸；contenteditable 要求大面积
-      if (!(r.width > 100 && r.height > (isField ? 20 : 50))) continue;
+      // v0.8.3：空态编辑框只有一行高（约 24~30px），contenteditable 阈值
+      // 从 50 降到 24，否则百家号空标题/空正文框全部被过滤（实测全空白）
+      if (!(r.width > 100 && r.height > (isField ? 20 : 24))) continue;
       var ph = "";
       try { ph = e.getAttribute("placeholder") || e.getAttribute("data-placeholder") || e.getAttribute("data-placeholder2") || ""; } catch (err) {}
       var cls = "";
@@ -1026,7 +1028,7 @@ async function cdpFillFrames(tabId, kind, payload) {
             if (!title || c.y < title.y) title = { ...c, f };
             continue;
           }
-          if (c.w > 200 && c.h > 40 && (!body || c.w * c.h > body.w * body.h)) body = { ...c, f };
+          if (c.w > 200 && c.h > 20 && (!body || c.w * c.h > body.w * body.h)) body = { ...c, f };
         }
       }
       if (title && body && title.f === body.f && title.i === body.i) title = null;

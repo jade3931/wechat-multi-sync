@@ -7,7 +7,7 @@
   window.WMS_PLATFORMS = window.WMS_PLATFORMS || {};
   window.WMS_PLATFORMS["baijiahao"] = {
     id: "baijiahao",
-    version: "1.1.0",
+    version: "1.2.0",
     fill: function (p, phase) {
       return (async function (p, phase) {
         with (window.WMS || {}) {
@@ -28,7 +28,10 @@
         const collect = (doc) =>
           Array.from(doc.querySelectorAll("[contenteditable='true']")).filter((e) => {
             const r = e.getBoundingClientRect();
-            if (r.width <= 200 || r.height <= 40) return false;
+            // v0.8.3：空态编辑框只有一行高（实测约 24~30px）——旧阈值 h>40
+            // 把「请输入标题/请输入正文」两个空框全部误杀，三条填充路径
+            // 集体找不到框 → 全空白。放宽到 20px
+            if (r.width <= 200 || r.height <= 20) return false;
             return !aiExclude(e);
           });
         let eds = collect(document);
@@ -245,7 +248,23 @@
         }
         return clipboardFallback(p.markdown, p.html, "百家号编辑器填充失败" + (typeof lastCdpDiag !== "undefined" && lastCdpDiag ? "｜" + lastCdpDiag : "") + "，内容已复制，请手动粘贴");
       }
-      return clipboardFallback(p.markdown, p.html, "未能进入百家号编辑器" + (typeof lastCdpDiag !== "undefined" && lastCdpDiag ? "｜" + lastCdpDiag : "") + "，内容已复制，请手动发布");
+      // 决定性诊断：把本 frame 所有可编辑框的类名/尺寸带进最终消息，
+      // 若仍失败可一步定位是「找不到框」还是「写入被忽略」
+      const dbgEds = (() => {
+        try {
+          return Array.from(document.querySelectorAll("[contenteditable='true'], input, textarea"))
+            .slice(0, 4)
+            .map((e) => {
+              const r = e.getBoundingClientRect();
+              return e.tagName + "." + String(e.className || "").slice(0, 24) + "@" + Math.round(r.width) + "x" + Math.round(r.height);
+            })
+            .filter((s) => !/@0x0/.test(s) && !/@-/.test(s))
+            .join(" / ") || "无可编辑框";
+        } catch (e) {
+          return "诊断异常";
+        }
+      })();
+      return clipboardFallback(p.markdown, p.html, "未能进入百家号编辑器（可编辑框: " + dbgEds + (typeof lastCdpDiag !== "undefined" && lastCdpDiag ? "｜" + lastCdpDiag : "") + "），内容已复制，请手动发布");
         }
       })(p, phase);
     },
