@@ -877,6 +877,45 @@ async function cdpClickAt(tabId, x, y) {
 
 // ---------- Offscreen 离屏文档：视频合成引擎 ----------
 // 扩展页面豁免浏览器自动播放策略，AudioContext 可无手势运行——
+// ---------- CDP 正文填充兜底（CSDN 等） ----------
+// 实测：CSDN 新编辑器会忽略内容脚本的合成 paste/execCommand（isTrusted=false），
+// 导致正文空白。改用 CDP 真实输入：真实鼠标点击聚焦 → 全选 → Input.insertText，
+// 走浏览器真实输入管线，编辑器无法区分于人工操作。
+async function cdpFillBody(tabId, x, y, text) {
+  const target = { tabId };
+  let attached = false;
+  const key = (type, opts) =>
+    chrome.debugger.sendCommand(target, "Input.dispatchKeyEvent", { type, ...opts });
+  try {
+    await chrome.debugger.attach(target, "1.3");
+    attached = true;
+    // 真实点击编辑器位置聚焦
+    const mOpts = { x: Math.round(x), y: Math.round(y), button: "left", clickCount: 1 };
+    await chrome.debugger.sendCommand(target, "Input.dispatchMouseEvent", { type: "mousePressed", ...mOpts });
+    await chrome.debugger.sendCommand(target, "Input.dispatchMouseEvent", { type: "mouseReleased", ...mOpts });
+    await new Promise((r) => setTimeout(r, 500));
+    // 全选（Windows: Ctrl+A，macOS: Cmd+A），后续 insertText 会替换选中内容
+    const mods = [
+      { modifiers: 2, key: "a", code: "KeyA", windowsVirtualKeyCode: 65 }, // Ctrl+A
+      { modifiers: 4, key: "a", code: "KeyA", windowsVirtualKeyCode: 65 }, // Cmd+A
+    ];
+    for (const m of mods) {
+      await key("rawKeyDown", m);
+      await key("keyUp", m);
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    await chrome.debugger.sendCommand(target, "Input.insertText", { text: String(text || "") });
+    await new Promise((r) => setTimeout(r, 800));
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  } finally {
+    if (attached) {
+      try { await chrome.debugger.detach(target); } catch (e) {}
+    }
+  }
+}
+
 // 背景音乐合成、画面绘制、MediaRecorder 全部在离屏文档中执行
 const OFFSCREEN_URL = "offscreen-video.html";
 
@@ -922,6 +961,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
   if (msg.type === "cdp-click" && sender.tab) {
     cdpClickAt(sender.tab.id, msg.x, msg.y).then((r) => sendResponse(r));
+    return true; // 异步响应
+  }
+  if (msg.type === "cdp-fill-text" && sender.tab) {
+    cdpFillBody(sender.tab.id, msg.x, msg.y, msg.text).then((r) => sendResponse(r));
     return true; // 异步响应
   }
   return false;

@@ -207,6 +207,37 @@
   // 代码/Markdown 编辑器（CodeMirror 6 等）的可靠填充：
   // 粘贴 → 校验内容确实写入且「持久」（部分编辑器初始化后会重挂载清空内容）→
   // 失败则清空重试 → execCommand 兜底。sels 用于编辑器重挂载后重新定位。
+  // CDP 真实输入正文兜底：合成 paste/execCommand 被编辑器忽略（CSDN/掘金实测）
+  // 时，用真实鼠标点击聚焦 → 全选替换 → Input.insertText（同真实键盘）
+  async function cdpFillEditor(text, sels) {
+    const el = qVisible(sels) || q(sels);
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    const cx = r.left + Math.min(r.width / 2, 300);
+    const cy = r.top + Math.min(r.height / 2, 150);
+    const res = await new Promise((resolve) => {
+      try {
+        chrome.runtime.sendMessage(
+          { type: "cdp-fill-text", x: Math.round(cx), y: Math.round(cy), text },
+          (rr) => {
+            void chrome.runtime.lastError;
+            resolve(rr || { ok: false });
+          }
+        );
+      } catch (e) {
+        resolve({ ok: false });
+      }
+    });
+    await sleep(2500);
+    // 重新定位（编辑器可能重挂载）并校验长度
+    const again = qVisible(sels) || q(sels);
+    const len = again ? ((again.textContent || again.value || "") + "").length : 0;
+    if (res.ok && len >= Math.min(50, Math.max(20, Math.floor(text.length / 4)))) {
+      return "cdp-insert";
+    }
+    return null;
+  }
+
   async function fillCodeEditor(el, text, sels) {
     const okLen = Math.min(50, Math.max(20, Math.floor(text.length / 4)));
     const len = (e) =>
@@ -873,19 +904,20 @@
         ['#txt-title', 'input.title-input', 'textarea[placeholder*="标题"]', 'input[placeholder*="标题"]'],
         p.title
       );
-      const editor = await waitFor(
-        () =>
-          q([
-            ".editor__inner[contenteditable='true']",
-            ".cm-content[contenteditable='true']",
-            ".CodeMirror textarea",
-            ".editor-content[contenteditable='true']",
-            "div[contenteditable='true']",
-          ]),
-        10000
-      );
+      // 确保处于 Markdown 编辑页签（停在「预览」时编辑器是隐藏/空白的）
+      try {
+        if (clickByText(["Markdown"])) await sleep(1000);
+      } catch (e) {}
+      const sels = [
+        ".editor__inner[contenteditable='true']",
+        ".cm-content[contenteditable='true']",
+        ".CodeMirror textarea",
+        ".editor-content[contenteditable='true']",
+        "div[contenteditable='true']",
+      ];
+      const editor = await waitFor(() => qVisible(sels) || q(sels), 10000);
       if (editor) {
-        const m = await fillCodeEditor(
+        let m = await fillCodeEditor(
           editor,
           p.markdown,
           [
@@ -895,6 +927,12 @@
             ".editor-content[contenteditable='true']",
           ]
         );
+        // 合成 paste/execCommand 被 CSDN 编辑器忽略（正文空白）→
+        // CDP 真实点击聚焦 + 全选替换 + Input.insertText（同真实键盘）
+        if (!m) {
+          say("合成粘贴无效，改用 CDP 真实键入正文...");
+          m = await cdpFillEditor(p.markdown, sels);
+        }
         if (m) {
           return { ok: titleOk, method: m, message: titleOk ? "Markdown 已填充（表格/代码块原生支持）" : "正文已填，标题需手动填写" };
         }
@@ -921,7 +959,12 @@
       );
       const editor = await waitFor(() => qVisible(sels) || q(sels), 10000);
       if (editor) {
-        const m = await fillCodeEditor(editor, p.markdown, sels);
+        let m = await fillCodeEditor(editor, p.markdown, sels);
+        // 合成粘贴被掘金编辑器忽略（正文空白）→ CDP 真实键入兜底
+        if (!m) {
+          say("合成粘贴无效，改用 CDP 真实键入正文...");
+          m = await cdpFillEditor(p.markdown, sels);
+        }
         if (m) {
           return { ok: true, method: m, message: "已填充（发布前请选分类和标签）" };
         }
@@ -953,6 +996,7 @@
         if (isMdMode) {
           // Markdown 编辑器模式：贴 Markdown 源码
           m = await fillCodeEditor(editor, p.markdown, EDITOR_SELS);
+          if (!m) m = await cdpFillEditor(p.markdown, EDITOR_SELS);
         } else {
           // 富文本编辑器模式：只贴 HTML（简书取粘贴事件时优先读 text/plain，
           // 双格式会拿到 Markdown 源码原样显示 ## 和 ```）
@@ -1851,7 +1895,7 @@
 
   // ---------- 运行入口 ----------
   // 适配器版本号：附在每条结果消息里，用于确认页面运行的是哪一版代码
-  const ADAPTER_VERSION = "0.6.12";
+  const ADAPTER_VERSION = "0.6.13";
 
   // 页面内诊断日志：应用户要求不再在页面上显示打印框，仅输出到控制台
   // （F12 → Console 可看完整日志；后台声明阶段会用 CDP Runtime.consoleAPICalled 同步）
