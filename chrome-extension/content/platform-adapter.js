@@ -667,14 +667,17 @@
           if (t >= t0 + durationSec) break;
         }
       }
-      return { stream: dest.stream, stop: () => { try { ac.close(); } catch (e) {} } };
+      return { stream: dest.stream, ctx: ac, stop: () => { try { ac.close(); } catch (e) {} } };
     } catch (e) {
       return null;
     }
   }
 
   async function imagesToVideo(dataUrls, secPerImage = 2.5) {
-    if (typeof MediaRecorder === "undefined") return null;
+    if (typeof MediaRecorder === "undefined") {
+      overlayLog("视频合成：环境不支持 MediaRecorder");
+      return null;
+    }
     const imgs = [];
     for (const d of (dataUrls || []).slice(0, 10)) {
       try {
@@ -714,68 +717,127 @@
       try { chrome.runtime.sendMessage({ type: "ping" }).catch(() => {}); } catch (e) {}
     }, 15000);
 
-    const stream = canvas.captureStream(30);
-    // 混入合成背景音乐（带音轨时编码需含 opus）
-    const bgm = createBgmStream(imgs.length * secPerImage + 1);
-    if (bgm) bgm.stream.getAudioTracks().forEach((tr) => stream.addTrack(tr));
-    const mime =
-      bgm && MediaRecorder.isTypeSupported("video/webm;codecs=vp9,opus")
-        ? "video/webm;codecs=vp9,opus"
-        : MediaRecorder.isTypeSupported("video/webm;codecs=vp9")
-        ? "video/webm;codecs=vp9"
-        : "video/webm";
-    const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 4000000 });
-    const chunks = [];
-    rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
-    const stopped = new Promise((res) => { rec.onstop = res; });
-    rec.start();
-
-    const hold = (ms) => new Promise((r) => setTimeout(r, ms));
-    for (let i = 0; i < imgs.length; i++) {
-      const seg = secPerImage * 1000;
-      for (let t = 1; t <= 6; t++) { // 淡入
-        drawCover(imgs[i], t / 6);
-        await hold((seg * 0.15) / 6);
-      }
-      await hold(seg * 0.7); // 静置
-      if (i < imgs.length - 1) {
-        for (let t = 1; t <= 6; t++) { // 交叉淡出
-          drawCover(imgs[i], 1);
-          ctx.globalAlpha = t / 6;
-          const nx = imgs[i + 1];
-          const r = Math.max(W / nx.width, H / nx.height);
-          ctx.drawImage(nx, (W - nx.width * r) / 2, (H - nx.height * r) / 2, nx.width * r, nx.height * r);
-          ctx.globalAlpha = 1;
+    const drawSequence = async () => {
+      const hold = (ms) => new Promise((r) => setTimeout(r, ms));
+      for (let i = 0; i < imgs.length; i++) {
+        const seg = secPerImage * 1000;
+        for (let t = 1; t <= 6; t++) { // 淡入
+          drawCover(imgs[i], t / 6);
           await hold((seg * 0.15) / 6);
         }
-      } else {
-        await hold(seg * 0.15);
+        await hold(seg * 0.7); // 静置
+        if (i < imgs.length - 1) {
+          for (let t = 1; t <= 6; t++) { // 交叉淡出
+            drawCover(imgs[i], 1);
+            ctx.globalAlpha = t / 6;
+            const nx = imgs[i + 1];
+            const r = Math.max(W / nx.width, H / nx.height);
+            ctx.drawImage(nx, (W - nx.width * r) / 2, (H - nx.height * r) / 2, nx.width * r, nx.height * r);
+            ctx.globalAlpha = 1;
+            await hold((seg * 0.15) / 6);
+          }
+        } else {
+          await hold(seg * 0.15);
+        }
       }
+    };
+
+    // 录制一轮：withAudio=true 时混入合成 BGM。任何一步失败都会把原因
+    // 写进诊断浮层，便于远程定位
+    const recordOnce = async (withAudio) => {
+      const stream = canvas.captureStream(30);
+      let bgm = null;
+      if (withAudio) {
+        try {
+          bgm = createBgmStream(imgs.length * secPerImage + 1);
+          if (bgm && bgm.stream.getAudioTracks().length) {
+            // 自动播放策略下 AudioContext 可能是 suspended，尝试恢复
+            try { bgm.ctx && bgm.ctx.resume && bgm.ctx.resume(); } catch (e) {}
+            bgm.stream.getAudioTracks().forEach((tr) => stream.addTrack(tr));
+          } else {
+            bgm = null;
+          }
+        } catch (e) {
+          overlayLog("BGM 合成失败（降级无音轨）：" + e.message);
+          bgm = null;
+        }
+      }
+      const mimes = withAudio
+        ? ["video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus", "video/webm"]
+        : ["video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm"];
+      let rec = null;
+      let usedMime = null;
+      for (const m of mimes) {
+        try {
+          if (!MediaRecorder.isTypeSupported(m)) continue;
+          rec = new MediaRecorder(stream, { mimeType: m, videoBitsPerSecond: 4000000 });
+          usedMime = m;
+          break;
+        } catch (e) {
+          overlayLog("MediaRecorder(" + m + ") 创建失败：" + e.message);
+        }
+      }
+      if (!rec) {
+        overlayLog("无可用的 MediaRecorder 编码（音轨=" + withAudio + "）");
+        return null;
+      }
+      overlayLog("录制开始：mime=" + usedMime + " 音轨=" + withAudio + " 帧数=" + imgs.length);
+      const chunks = [];
+      let recErr = null;
+      rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
+      rec.onerror = (e) => { recErr = (e.error && e.error.message) || "recorder error"; };
+      const stopped = new Promise((res) => { rec.onstop = res; });
+      rec.start(1000);
+      try {
+        await drawSequence();
+      } catch (e) {
+        overlayLog("画面渲染异常：" + e.message);
+        try { rec.stop(); } catch (e2) {}
+        if (bgm) bgm.stop();
+        return null;
+      }
+      rec.stop();
+      await stopped;
+      if (bgm) bgm.stop();
+      if (recErr) overlayLog("录制器报错：" + recErr);
+      const blob = new Blob(chunks, { type: "video/webm" });
+      overlayLog("录制结束：blob=" + Math.round(blob.size / 1024) + "KB 分片=" + chunks.length);
+      if (blob.size < 10000) return null; // 录制异常
+      const dataUrl = await new Promise((res) => {
+        const fr = new FileReader();
+        fr.onload = () => res(fr.result);
+        fr.readAsDataURL(blob);
+      });
+      return { dataUrl, blob };
+    };
+
+    // 先带 BGM 录制；失败自动降级为无音轨重录一次
+    let result = await recordOnce(true);
+    if (!result) {
+      overlayLog("带音轨录制失败，降级为无音轨重录...");
+      result = await recordOnce(false);
     }
-    rec.stop();
-    await stopped;
     clearInterval(hb);
-    if (bgm) bgm.stop();
-    const blob = new Blob(chunks, { type: "video/webm" });
-    if (blob.size < 10000) return null; // 录制异常
-    const dataUrl = await new Promise((res) => {
-      const fr = new FileReader();
-      fr.onload = () => res(fr.result);
-      fr.readAsDataURL(blob);
-    });
+    if (!result) {
+      overlayLog("视频合成彻底失败，走图文降级");
+      return null;
+    }
     // 自动下载一份到本地（~/Downloads）供发布前试播：用 blob URL（大文件下
     // dataURL 下载会静默失败），下载完立即释放
     try {
       const a = document.createElement("a");
-      const objUrl = URL.createObjectURL(blob);
+      const objUrl = URL.createObjectURL(result.blob);
       a.href = objUrl;
       a.download = "douyin-video-preview-" + Date.now() + ".webm";
       document.body.appendChild(a);
       a.click();
       a.remove();
+      overlayLog("试播视频已触发下载（douyin-video-preview-xxx.webm）");
       setTimeout(() => URL.revokeObjectURL(objUrl), 30000);
-    } catch (e) {}
-    return dataUrl;
+    } catch (e) {
+      overlayLog("试播下载失败：" + e.message);
+    }
+    return result.dataUrl;
   }
 
   // 百家号/头条通用：按 placeholder 定位正文编辑框，绝不误中标题框或右侧 AI 助手面板。
@@ -1537,7 +1599,9 @@
       let videoDataURL = null;
       try {
         videoDataURL = await imagesToVideo(imgs, 2.5);
-      } catch (e) { /* 录制失败走图文降级 */ }
+      } catch (e) {
+        overlayLog("视频合成抛错：" + (e && e.stack ? e.stack.split("\n")[0] : e));
+      }
 
       if (videoDataURL && videoInput) {
         const n = await uploadImages(videoInput, [videoDataURL], 1);
@@ -1603,7 +1667,7 @@
 
   // ---------- 运行入口 ----------
   // 适配器版本号：附在每条结果消息里，用于确认页面运行的是哪一版代码
-  const ADAPTER_VERSION = "0.5.3";
+  const ADAPTER_VERSION = "0.5.4";
 
   // 页面内诊断浮层：每步与报错实时显示在页面左上角（黑底绿字），
   // 远程调试时直接读 DOM 即可知道卡在哪一步，不依赖弹窗日志
