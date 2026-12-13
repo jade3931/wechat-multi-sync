@@ -209,7 +209,7 @@ for (const id of registered) {
 
   console.log("\n[4] 关键 helper 存在性（历史上真实踩过的坑）");
   const mustHave = ["say", "sleep", "q", "qVisible", "waitFor", "pasteData", "insertPlainText",
-    "cdpFillElement", "cdpClickEl", "uploadImages", "generateCoverImage", "clipboardFallback", "overlayLog",
+    "cdpFillElement", "cdpClickEl", "pickMainEditor", "uploadImages", "generateCoverImage", "clipboardFallback", "overlayLog",
     "buildXhsCaption", "setTitle", "fillCodeEditor", "fillRichEditor"];
   for (const n of mustHave) {
     if (typeof WMS[n] === "function") ok("WMS." + n);

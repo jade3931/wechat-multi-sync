@@ -15,13 +15,6 @@
         ['#txt-title', 'input.title-input', 'textarea[placeholder*="标题"]', 'input[placeholder*="标题"]'],
         p.title
       );
-      const sels = [
-        ".editor__inner[contenteditable='true']",
-        ".cm-content[contenteditable='true']",
-        ".CodeMirror textarea",
-        ".editor-content[contenteditable='true']",
-        "div[contenteditable='true']",
-      ];
       // 确保处于 Markdown 编辑页签（停在「预览」时编辑器是隐藏/空白的）。
       // 合成点击已被 CSDN 忽略（实测页面停在预览态）——改用 CDP 真实点击，
       // 并以「编辑器变为可见」作为切换成功的验证，失败重试一次
@@ -49,41 +42,42 @@
       } catch (e) {
         tabNote = "（页签切换异常：" + (e && e.message ? e.message : e) + "）";
       }
-      // 本 frame 是否有可见编辑框（用于页签切换验证与降级诊断）
+      // 本 frame 是否有可见的正文主编辑器（排除 AI 聊天框，用于页签切换验证）
       function findEditorVisible() {
-        const hit = qVisible(sels) || deepEditables(document).find(
-          (e) => e.getBoundingClientRect().width > 0 && e.getBoundingClientRect().height > 0
-        );
-        if (hit) return true;
+        if (pickMainEditor(
+          Array.from(document.querySelectorAll("textarea, [contenteditable='true']"))
+        )) return true;
         for (const f of document.querySelectorAll("iframe")) {
           try {
             const d = f.contentDocument;
             if (!d) continue;
-            if (Array.from(d.querySelectorAll(sels.join(","))).some(
-              (e) => e.getBoundingClientRect().width > 0
+            if (pickMainEditor(
+              Array.from(d.querySelectorAll("textarea, [contenteditable='true']"))
             )) return true;
           } catch (e) { /* 跨域 iframe 忽略 */ }
         }
-        return false;
+        return !!pickMainEditor(deepEditables(document));
       }
-      // 编辑器可能在同源 iframe 里（实测 CSDN 主文档无编辑框、2 个 iframe），
-      // 也可能藏在开放 Shadow DOM 里——逐级兜底查找
+      // 编辑器查找：在候选 contenteditable/textarea 中排除标题框与 AI 助手
+      // 聊天框后取可见面积最大者（实测 AI 助手聊天框 DOM 序靠前，
+      // 「取第一个」会把正文整段打进聊天框）。覆盖主文档 + 同源 iframe +
+      // 开放 Shadow DOM 三条路径
       const findEditor = () => {
-        const main = qVisible(sels) || q(sels);
+        const main = pickMainEditor(
+          Array.from(document.querySelectorAll("textarea, [contenteditable='true']"))
+        );
         if (main) return { el: main };
         for (const f of document.querySelectorAll("iframe")) {
           try {
             const d = f.contentDocument;
             if (!d) continue;
-            const hit = Array.from(d.querySelectorAll(sels.join(","))).find(
-              (e) => e.getBoundingClientRect().width > 0
+            const hit = pickMainEditor(
+              Array.from(d.querySelectorAll("textarea, [contenteditable='true']"))
             );
             if (hit) return { el: hit, frame: f };
           } catch (e) { /* 跨域 iframe 忽略 */ }
         }
-        const deep = deepEditables(document).find(
-          (e) => e.getBoundingClientRect().width > 0
-        );
+        const deep = pickMainEditor(deepEditables(document));
         if (deep) return { el: deep };
         return null;
       };

@@ -222,6 +222,32 @@
     return acc;
   }
 
+  // 从候选编辑框中挑出「正文主编辑器」：排除标题框与 AI 助手聊天框，
+  // 取可见面积最大者（实测：CSDN 新增 AI 助手聊天框是 contenteditable，
+  // 且 DOM 序靠前——正文曾被整段打进聊天框而文章编辑器 0 字）
+  function pickMainEditor(cands) {
+    const vis = (cands || []).filter((e) => {
+      const r = e.getBoundingClientRect();
+      if (!(r.width > 100 && r.height > 60)) return false;
+      const ph = (e.getAttribute && (e.getAttribute("placeholder") || "")) || "";
+      const id = String(e.id || "");
+      if (/标题|title/i.test(ph) || /title/i.test(id)) return false; // 标题框
+      // AI 助手/聊天面板特征（class / aria 标签）
+      for (let n = e, up = 0; n && up < 10; up++, n = n.parentElement) {
+        const sig = String(n.className || "") + " " + String(
+          (n.getAttribute && (n.getAttribute("aria-label") || n.getAttribute("placeholder"))) || ""
+        );
+        if (/ai[-_]?助手|ai[-_]?assist|ai[-_]?chat|ai[-_]?tool|aihelper|chat[-_]?input|deepseek/i.test(sig)) return false;
+      }
+      return true;
+    });
+    if (!vis.length) return null;
+    return vis.sort((a, b) => {
+      const ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect();
+      return rb.width * rb.height - ra.width * ra.height;
+    })[0];
+  }
+
   // CDP 真实点击元素中心（合成点击被页面忽略时使用，如 CSDN 的 Markdown 页签）
   async function cdpClickEl(el) {
     if (!el) return false;
@@ -955,7 +981,7 @@
 
   // ---------- 运行入口 ----------
   // 适配器版本号：附在每条结果消息里，用于确认页面运行的是哪一版代码
-  const ADAPTER_VERSION = "0.7.6";
+  const ADAPTER_VERSION = "0.7.7";
 
   // 页面内诊断日志：应用户要求不再在页面上显示打印框，仅输出到控制台
   // （F12 → Console 可看完整日志；后台声明阶段会用 CDP Runtime.consoleAPICalled 同步）
@@ -989,6 +1015,7 @@
     cdpFillElement,
     cdpFillEditor,
     cdpClickEl,
+    pickMainEditor,
     lastCdpDiag: "", // CDP 兜底失败原因（cdpFillElement 动态写入，平台失败消息读取）
     fillCodeEditor,
     uploadImages,

@@ -29,7 +29,14 @@
         12000
       );
       say("掘金：定位正文编辑器...");
-      const editor = await waitFor(() => qVisible(sels) || q(sels), 10000);
+      // 排除标题框/AI 聊天框后取面积最大者（防正文打进 AI 助手聊天框）
+      const editor = await waitFor(
+        () =>
+          pickMainEditor(Array.from(document.querySelectorAll(sels.join(",")))) ||
+          qVisible(sels) ||
+          q(sels),
+        10000
+      );
       if (editor) {
         say("掘金：已定位编辑器，开始填充正文...");
         let m = await fillCodeEditor(editor, p.markdown, sels);
