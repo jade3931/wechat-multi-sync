@@ -7,7 +7,7 @@
   window.WMS_PLATFORMS = window.WMS_PLATFORMS || {};
   window.WMS_PLATFORMS["csdn"] = {
     id: "csdn",
-    version: "1.0.0",
+    version: "1.1.0",
     fill: function (p, phase) {
       return (async function (p, phase) {
         with (window.WMS || {}) {
@@ -18,16 +18,21 @@
       // 确保处于 Markdown 编辑页签（停在「预览」时编辑器是隐藏/空白的）。
       // 合成点击已被 CSDN 忽略（实测页面停在预览态）——改用 CDP 真实点击，
       // 并以「编辑器变为可见」作为切换成功的验证，失败重试一次
-      const findTab = () =>
-        Array.from(document.querySelectorAll("div, span, button, li")).find(
-          (e) =>
-            e.children.length === 0 &&
-            (e.textContent || "").trim() === "Markdown" &&
-            e.getBoundingClientRect().width > 0
-        );
+      // v0.8.0 放宽：旧实现要求叶子节点（children.length===0），实测页签内含
+      // 图标等子元素时永远匹配不到 →「未找到 Markdown 页签」卡死在预览态。
+      // 改为文本以 Markdown 开头的可见元素，取文档序最后一个（最深层）
+      const findTab = () => {
+        let hit = null;
+        for (const e of document.querySelectorAll("div, span, button, li, a")) {
+          const t = (e.textContent || "").trim();
+          if (/^Markdown/.test(t) && t.length < 16 && e.getBoundingClientRect().width > 0) hit = e;
+        }
+        return hit;
+      };
       let tabNote = "";
       try {
-        const tab = findTab();
+        // 编辑器已可见时不再点页签（避免误点同名帮助链接跳走）
+        const tab = findEditorVisible() ? null : findTab();
         if (tab) {
           await cdpClickEl(tab);
           await sleep(1200);
@@ -79,6 +84,20 @@
         }
         const deep = pickMainEditor(deepEditables(document));
         if (deep) return { el: deep };
+        // v0.8.0 终极兜底：严格过滤全灭时（编辑器被外层容器特征误伤），
+        // 放宽为「自身类名非 AI 特征的大编辑框（>300×100）取面积最大」，
+        // 避免明明有编辑器却报「未定位到 CSDN 编辑器」
+        const big = Array.from(document.querySelectorAll("textarea, [contenteditable='true']")).filter((e) => {
+          const r = e.getBoundingClientRect();
+          if (!(r.width > 300 && r.height > 100)) return false;
+          const sig = String(e.className || "") + " " + (e.getAttribute("placeholder") || "");
+          return !/chat|ai[-_]?assist|aihelp|deepseek|ai[-_]?chat/i.test(sig);
+        });
+        const last = big.sort((a, b) => {
+          const ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect();
+          return rb.width * rb.height - ra.width * ra.height;
+        })[0];
+        if (last) return { el: last };
         return null;
       };
       const found = await waitFor(findEditor, 10000);

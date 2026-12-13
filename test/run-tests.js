@@ -190,7 +190,7 @@ for (const id of registered) {
   for (const id of registered) {
     try {
       const r = await sandbox.window.__wms_runFill(id, { title: "T", markdown: "# T", html: "<p>T</p>" }, 1, null);
-      if (r && r.ok && String(r.message).includes("[v") && String(r.message).includes("/p1.0.0"))
+      if (r && r.ok && String(r.message).includes("[v") && String(r.message).includes("/p"))
         ok(id + " 分发成功 + 版本前缀正常（" + r.method + "）");
       else bad(id + " 分发结果异常", JSON.stringify(r).slice(0, 120));
     } catch (e) {
@@ -215,6 +215,16 @@ for (const id of registered) {
     if (typeof WMS[n] === "function") ok("WMS." + n);
     else bad("WMS." + n + " 缺失", "平台模块调用会 ReferenceError");
   }
+
+  console.log("\n[5] background 关键接线存在性（CDP 兜底链路防回归）");
+  const bgSrc = fs.readFileSync(path.join(ROOT, "background.js"), "utf8");
+  for (const n of ["cdpFillFrames", "cdpFillBody", "cdpClickAt", "cdpFixDeclaration", "runFillOn", "fillInMainWorld"]) {
+    if (new RegExp("(async )?function " + n + "\\b").test(bgSrc)) ok("background." + n);
+    else bad("background." + n + " 缺失", "CDP 兜底链路断裂");
+  }
+  if (/cdpFillFrames\(tab\.id, platformId, payload\)/.test(bgSrc))
+    ok("publishToPlatform 已接 CDP 逐框兜底（csdn/baijiahao）");
+  else bad("publishToPlatform 未接 cdpFillFrames", "填充失败时无终极兜底");
 
   console.log("");
   if (failures === 0) {

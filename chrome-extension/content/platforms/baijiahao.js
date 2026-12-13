@@ -7,7 +7,7 @@
   window.WMS_PLATFORMS = window.WMS_PLATFORMS || {};
   window.WMS_PLATFORMS["baijiahao"] = {
     id: "baijiahao",
-    version: "1.0.0",
+    version: "1.1.0",
     fill: function (p, phase) {
       return (async function (p, phase) {
         with (window.WMS || {}) {
@@ -21,8 +21,12 @@
           Array.from(doc.querySelectorAll("[contenteditable='true']")).filter((e) => {
             const r = e.getBoundingClientRect();
             if (r.width <= 200 || r.height <= 40) return false;
-            const panel = e.closest("[class*='assistant'], [class*='helper'], [class*='panel']");
-            return !/assistant|助手|ai-creator/i.test(String(e.className) + " " + ((panel && panel.className) || ""));
+            // v0.8.0 修复：旧过滤含 [class*='panel']，百家号编辑器外层容器
+            // 类名常含 panel（FeEditorApp 的包裹层），把真编辑器也误杀了
+            //（实测诊断明明报出 DIV.FeEditorApp-…-editor 却「未能进入编辑器」）。
+            // 只排除明确是 AI 助手/聊天面板的容器
+            const panel = e.closest("[class*='assistant'], [class*='helper']");
+            return !/assistant|助手|ai-creator|ai[-_]panel|ai[-_]tool|chat/i.test(String(e.className) + " " + ((panel && panel.className) || ""));
           });
         let eds = collect(document);
         // 正文可能藏在同源 iframe 里：顶层文档找不到第二个编辑框时去 iframe 找

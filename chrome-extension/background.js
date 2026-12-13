@@ -225,8 +225,9 @@ async function mwFillBaijiahao(p) {
       const eds = Array.from(document.querySelectorAll("[contenteditable='true']")).filter((e) => {
         const r = e.getBoundingClientRect();
         if (r.width <= 200 || r.height <= 40) return false;
-        const panel = e.closest("[class*='assistant'], [class*='helper'], [class*='panel']");
-        return !/assistant|助手|ai-creator/i.test(String(e.className) + " " + ((panel && panel.className) || ""));
+        // v0.8.0 修复：[class*='panel'] 会误杀外层容器类名含 panel 的真编辑器
+        const panel = e.closest("[class*='assistant'], [class*='helper']");
+        return !/assistant|助手|ai-creator|ai[-_]panel|ai[-_]tool|chat/i.test(String(e.className) + " " + ((panel && panel.className) || ""));
       });
       if (eds.length) {
         const ph = (e) => e.getAttribute("data-placeholder") || e.getAttribute("placeholder") || "";
@@ -804,6 +805,243 @@ async function cdpFixDeclaration(tabId) {
   }
 }
 
+// ---------- CDP 逐 frame 主世界填充（CSDN/百家号终极兜底） ----------
+// v0.7.9 实测截图：CSDN 编辑器整个在跨域 iframe 里、百家号编辑器对 ISOLATED
+// 世界的合成输入免疫——内容脚本定位/键入双双失效（正文标题空白）。
+// 改用 chrome.debugger：主页面 + 全部 OOPIF iframe 逐个 attach，在各自主世界
+// 定位编辑器并 CDP 真实键入（抖音自主声明修复的同款管线，页面无法区分真人）
+const CDPF_SNAP = `(function(){
+  var out = { cands: [], tab: null };
+  try {
+    var all = document.querySelectorAll("textarea, [contenteditable='true']");
+    for (var i = 0; i < all.length; i++) {
+      var e = all[i];
+      var r = e.getBoundingClientRect();
+      if (!(r.width > 100 && r.height > 50)) continue;
+      var ph = "";
+      try { ph = e.getAttribute("placeholder") || e.getAttribute("data-placeholder") || e.getAttribute("data-placeholder2") || ""; } catch (err) {}
+      var cls = "";
+      try { cls = (e.className && e.className.toString()) || ""; } catch (err) {}
+      var sig = cls + " " + ph;
+      out.cands.push({
+        i: i,
+        ta: e.tagName === "TEXTAREA" || e.tagName === "INPUT",
+        x: Math.round(r.left), y: Math.round(r.top),
+        w: Math.round(r.width), h: Math.round(r.height),
+        ph: String(ph).slice(0, 30), cls: cls.slice(0, 80),
+        ai: /chat|ai[-_]?assist|aihelp|deepseek|ai[-_]?chat/i.test(sig)
+      });
+    }
+    var els = document.querySelectorAll("div, span, button, li, a");
+    var tabEl = null;
+    for (var j = 0; j < els.length; j++) {
+      var t = (els[j].textContent || "").trim();
+      if (/^Markdown/.test(t) && t.length < 16 && els[j].getBoundingClientRect().width > 0) tabEl = els[j];
+    }
+    if (tabEl) {
+      var tr = tabEl.getBoundingClientRect();
+      out.tab = { x: Math.round(tr.left + tr.width / 2), y: Math.round(tr.top + tr.height / 2) };
+    }
+  } catch (err) { out.err = String(err); }
+  return out;
+})()`;
+
+const cdpfFocusExpr = (i) => `(function(){
+  var e = document.querySelectorAll("textarea, [contenteditable='true']")[${i}];
+  if (!e) return false;
+  e.focus();
+  try {
+    if (e.tagName === "TEXTAREA" || e.tagName === "INPUT") {
+      var n = (e.value || "").length;
+      e.setSelectionRange(n, n);
+    } else {
+      var s = document.getSelection();
+      var rg = document.createRange();
+      rg.selectNodeContents(e);
+      rg.collapse(false);
+      s.removeAllRanges();
+      s.addRange(rg);
+    }
+  } catch (err) {}
+  return true;
+})()`;
+
+const cdpfLenExpr = (i) => `(function(){
+  var e = document.querySelectorAll("textarea, [contenteditable='true']")[${i}];
+  if (!e) return -1;
+  return ((e.value !== undefined ? e.value : e.textContent) || "").length;
+})()`;
+
+async function cdpFillFrames(tabId, kind, payload) {
+  const mainTarget = { tabId };
+  const held = []; // 本流程 attach 的目标，finally 统一释放
+  const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+  const evalOn = async (tgt, expr) => {
+    const res = await chrome.debugger.sendCommand(tgt, "Runtime.evaluate", {
+      expression: expr,
+      returnByValue: true,
+      awaitPromise: true,
+    });
+    return res && res.result ? res.result.value : null;
+  };
+  // 已附加则复用（不动别人的会话），否则新附加并记录到 held
+  const usable = async (tgt) => {
+    try {
+      await chrome.debugger.sendCommand(tgt, "Runtime.evaluate", { expression: "1", returnByValue: true });
+      return true;
+    } catch (e) {
+      try { await chrome.debugger.attach(tgt, "1.3"); held.push(tgt); return true; }
+      catch (e2) { return false; }
+    }
+  };
+  const clickOn = async (tgt, x, y) => {
+    const o = { x: Math.round(x), y: Math.round(y), button: "left", clickCount: 1 };
+    await chrome.debugger.sendCommand(tgt, "Input.dispatchMouseEvent", { type: "mousePressed", ...o });
+    await chrome.debugger.sendCommand(tgt, "Input.dispatchMouseEvent", { type: "mouseReleased", ...o });
+  };
+  const selectAll = async (tgt) => {
+    const mods = [
+      { modifiers: 2, key: "a", code: "KeyA", windowsVirtualKeyCode: 65 }, // Ctrl+A
+      { modifiers: 4, key: "a", code: "KeyA", windowsVirtualKeyCode: 65 }, // Cmd+A
+    ];
+    for (const m of mods) {
+      await chrome.debugger.sendCommand(tgt, "Input.dispatchKeyEvent", { type: "rawKeyDown", ...m });
+      await chrome.debugger.sendCommand(tgt, "Input.dispatchKeyEvent", { type: "keyUp", ...m });
+      await sleepMs(150);
+    }
+  };
+  const progress = (m) =>
+    chrome.runtime.sendMessage({ type: "progress", stage: "fill", message: m }).catch(() => {});
+  // 单框填充：focus → 全选 → Input.insertText → 字数校验
+  const fillOne = async (tgt, i, text, minOk) => {
+    if (!(await evalOn(tgt, cdpfFocusExpr(i)))) return { ok: false, why: "元素已消失" };
+    await selectAll(tgt);
+    await chrome.debugger.sendCommand(tgt, "Input.insertText", { text: String(text || "") });
+    await sleepMs(1000);
+    const len = await evalOn(tgt, cdpfLenExpr(i));
+    return { ok: typeof len === "number" && len >= minOk, len };
+  };
+  // md → 纯文本（百家号 CDP 路径用，自包含）
+  const plainOf = (md) =>
+    String(md || "")
+      .replace(/```[\w-]*\n([\s\S]*?)```/g, "$1")
+      .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
+      .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+      .replace(/^#{1,6}\s+/gm, "")
+      .replace(/^>\s?/gm, "")
+      .replace(/(\*\*|__)(.*?)\1/g, "$2")
+      .replace(/`([^`]+)`/g, "$1")
+      .replace(/^\s*[-*]\s+/gm, "· ")
+      .replace(/\n{2,}/g, "\n")
+      .trim();
+
+  try {
+    if (!(await usable(mainTarget))) return null;
+    // 收集「有候选编辑器」的 frame（主页面 + 全部 OOPIF iframe）
+    const collect = async () => {
+      const list = [{ tgt: mainTarget, label: "主" }];
+      try {
+        const t = await chrome.debugger.sendCommand(mainTarget, "Target.getTargets", {});
+        for (const ti of t.targetInfos || []) {
+          if (ti.type === "iframe") list.push({ tgt: { targetId: ti.targetId }, label: (ti.url || "").slice(0, 40) });
+        }
+      } catch (e) {}
+      const out = [];
+      for (const it of list) {
+        if (!(await usable(it.tgt))) continue;
+        const snap = await evalOn(it.tgt, CDPF_SNAP).catch(() => null);
+        if (snap && snap.cands && snap.cands.length) out.push({ tgt: it.tgt, label: it.label, snap });
+      }
+      return out;
+    };
+    // CSDN 编辑器挑选：排除 AI 聊天框后取面积最大者（跨所有 frame）
+    const pickCsdn = (frames) => {
+      let best = null;
+      for (const f of frames) {
+        for (const c of f.snap.cands) {
+          if (c.ai) continue;
+          if (!best || c.w * c.h > best.c.w * best.c.h) best = { f, c };
+        }
+      }
+      return best;
+    };
+    // 百家号字段挑选：取候选最多的 frame，标题=placeholder 含标题/最上方大框，
+    // 正文=标题下方面积最大者
+    const pickBjh = (frames) => {
+      let bestFrame = null;
+      for (const f of frames) {
+        const cands = f.snap.cands.filter((c) => !c.ai && c.w > 200 && c.h > 40);
+        if (!cands.length) continue;
+        if (!bestFrame || cands.length > bestFrame.cands.length) bestFrame = { f, cands };
+      }
+      if (!bestFrame) return null;
+      const cs = bestFrame.cands.slice().sort((a, b) => b.w * b.h - a.w * a.h);
+      const title =
+        bestFrame.cands.find((c) => /标题|title/i.test(c.ph + " " + c.cls)) ||
+        bestFrame.cands.slice().sort((a, b) => a.y - b.y)[0];
+      const below = cs.filter((c) => c !== title && c.y >= title.y + 20);
+      const body = below[0] || cs.find((c) => c !== title) || null;
+      return { f: bestFrame.f, title: title || null, body };
+    };
+
+    for (let round = 0; round < 2; round++) {
+      const frames = await collect();
+      if (kind === "csdn") {
+        const hit = pickCsdn(frames);
+        if (hit) {
+          progress("CDP 逐框填充：定位到编辑器（" + hit.c.w + "×" + hit.c.h + "），真实键入正文...");
+          const text = payload.markdown;
+          const minOk = Math.min(50, Math.max(20, Math.floor(text.length / 4)));
+          const r1 = await fillOne(hit.f.tgt, hit.c.i, text, minOk);
+          if (r1.ok) {
+            return { ok: true, method: "cdp-frames", message: "正文已用 CDP 真实键入写入 CSDN 编辑器（Markdown 语法保留）" };
+          }
+        } else if (frames.length && round === 0) {
+          // 编辑器不可见 → 可能停在预览页签：找 Markdown 页签真实点击后重扫
+          const tabFrame = frames.find((f) => f.snap && f.snap.tab);
+          if (tabFrame) {
+            progress("CDP 逐框填充：点击 Markdown 页签切换编辑模式...");
+            await clickOn(tabFrame.tgt, tabFrame.snap.tab.x, tabFrame.snap.tab.y);
+            await sleepMs(2000);
+          }
+        }
+      } else if (kind === "baijiahao") {
+        const hit = pickBjh(frames);
+        if (hit && (hit.title || hit.body)) {
+          const plain = plainOf(payload.markdown);
+          let titleOk = false;
+          let bodyOk = false;
+          if (hit.title) {
+            const r1 = await fillOne(hit.f.tgt, hit.title.i, String(payload.title || "").slice(0, 40), 2);
+            titleOk = r1.ok;
+          }
+          if (hit.body) {
+            const r2 = await fillOne(hit.f.tgt, hit.body.i, plain, Math.min(50, Math.max(20, Math.floor(plain.length / 4))));
+            bodyOk = r2.ok;
+          }
+          if (bodyOk || titleOk) {
+            return {
+              ok: true,
+              method: "cdp-frames",
+              message:
+                "CDP 真实键入：" + (titleOk ? "标题已写入" : "标题未写入") +
+                "、正文" + (bodyOk ? "已写入（纯文本，图片/排版需手动补）" : "未写入"),
+            };
+          }
+        }
+      }
+      await sleepMs(1500); // 编辑器可能仍在渲染，稍候重扫
+    }
+    return null; // 全部失败 → 保留原剪贴板兜底结果
+  } catch (e) {
+    return null;
+  } finally {
+    for (const t of held) {
+      try { await chrome.debugger.detach(t); } catch (e) {}
+    }
+  }
+}
+
 async function publishToPlatform(platformId, payload) {
   const platform = PLATFORMS[platformId];
   if (!platform) return { ok: false, message: "未知平台" };
@@ -824,6 +1062,16 @@ async function publishToPlatform(platformId, payload) {
         .catch(() => {});
       const mw = await fillInMainWorld(tab.id, MW_FILLERS[platformId], payload);
       if (mw) r = mw;
+    }
+    // v0.8.0 CSDN/百家号终极兜底：编辑器在跨域 iframe 或对合成事件免疫的
+    // 主世界 contenteditable 里，ISOLATED 内容脚本与主世界 MW 兜底都可能
+    // 失效（实测正文/标题空白）——CDP 逐 frame attach 后真实键入
+    if ((!r || !r.ok || r.method === "clipboard") && (platformId === "csdn" || platformId === "baijiahao")) {
+      chrome.runtime
+        .sendMessage({ type: "progress", stage: "fill", message: "常规填充未生效，改用 CDP 逐框真实键入..." })
+        .catch(() => {});
+      const cf = await cdpFillFrames(tab.id, platformId, payload);
+      if (cf) r = cf;
     }
     // 头条标题最终兜底：无论前面哪条路径，只要标题框还是空的，
     // 就用 CDP Input.insertText 真实键入（textarea 对 JS 赋值/execCommand 不响应）
