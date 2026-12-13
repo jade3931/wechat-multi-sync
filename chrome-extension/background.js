@@ -577,19 +577,11 @@ async function cdpFixDeclaration(tabId) {
     await chrome.debugger.sendCommand(tgt, "Input.dispatchMouseEvent", { type: "mouseReleased", ...opts });
   };
   const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
-  // 诊断写入页面左上角浮层（截图即可看到后台阶段的每一步）
-  const diag = async (msg) => {
-    const safe = String(msg).replace(/['\\]/g, "\\$&");
-    try {
-      await evalOn(
-        mainTarget,
-        "(function(){ var el = document.getElementById('__wms_overlay'); if (!el) return false; el.textContent += '\\n[后台] " +
-          safe +
-          "'; return true; })()"
-      );
-    } catch (e) {}
+  // 诊断日志：应用户要求不再写入页面浮层，仅输出到 Service Worker 控制台
+  const diag = (msg) => {
+    try { console.log("[wms 声明] " + msg); } catch (e) {}
   };
-  // 成功后移除页面左上角的诊断浮层（用户要求：确定成功即清掉打印框）
+  // 清理页面残留的旧版诊断浮层（v0.6.11 起页面不再创建）
   const removeOverlay = async () => {
     try {
       await evalOn(

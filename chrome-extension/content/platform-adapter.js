@@ -1851,25 +1851,16 @@
 
   // ---------- 运行入口 ----------
   // 适配器版本号：附在每条结果消息里，用于确认页面运行的是哪一版代码
-  const ADAPTER_VERSION = "0.6.8";
+  const ADAPTER_VERSION = "0.6.12";
 
-  // 页面内诊断浮层：每步与报错实时显示在页面左上角（黑底绿字），
-  // 远程调试时直接读 DOM 即可知道卡在哪一步，不依赖弹窗日志
+  // 页面内诊断日志：应用户要求不再在页面上显示打印框，仅输出到控制台
+  // （F12 → Console 可看完整日志；后台声明阶段会用 CDP Runtime.consoleAPICalled 同步）
   function overlayLog(msg) {
     try {
-      let el = document.getElementById("__wms_overlay");
-      if (!el) {
-        el = document.createElement("div");
-        el.id = "__wms_overlay";
-        el.style.cssText =
-          "position:fixed;top:8px;left:8px;z-index:2147483647;background:rgba(0,0,0,.85);color:#0f0;font:12px/1.6 monospace;padding:10px 14px;border-radius:8px;max-width:460px;white-space:pre-wrap;pointer-events:none;box-shadow:0 2px 8px rgba(0,0,0,.4)";
-        document.body.appendChild(el);
-      }
-      el.textContent +=
-        (el.textContent ? "\n" : "") +
-        new Date().toTimeString().slice(0, 8) +
-        " [v" + ADAPTER_VERSION + "] " +
-        msg;
+      console.log("[wms v" + ADAPTER_VERSION + "] " + msg);
+      // 兜底：若页面上存在旧版残留的浮层，顺手清掉
+      const legacy = document.getElementById("__wms_overlay");
+      if (legacy) legacy.remove();
     } catch (e) {}
   }
 
