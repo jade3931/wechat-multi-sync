@@ -763,14 +763,17 @@
       fr.onload = () => res(fr.result);
       fr.readAsDataURL(blob);
     });
-    // 自动下载一份到本地（~/Downloads），供发布前试播确认
+    // 自动下载一份到本地（~/Downloads）供发布前试播：用 blob URL（大文件下
+    // dataURL 下载会静默失败），下载完立即释放
     try {
       const a = document.createElement("a");
-      a.href = dataUrl;
+      const objUrl = URL.createObjectURL(blob);
+      a.href = objUrl;
       a.download = "douyin-video-preview-" + Date.now() + ".webm";
       document.body.appendChild(a);
       a.click();
       a.remove();
+      setTimeout(() => URL.revokeObjectURL(objUrl), 30000);
     } catch (e) {}
     return dataUrl;
   }
@@ -1455,8 +1458,9 @@
     // 文案与小红书保持同一生成逻辑（用户要求），仅引导语按视频形态微调；
     // 硬上限 600 字。填充前先清空描述编辑器（防重试叠加导致 1000/1000）
     douyin: async (p) => {
-      // 每步进度上报：弹窗日志实时可见，中断时能定位卡在哪一步
+      // 每步进度上报：弹窗日志 + 页面内诊断浮层双通道，中断时能定位卡在哪一步
       const say = (msg) => {
+        overlayLog(msg);
         try {
           chrome.runtime
             .sendMessage({ type: "progress", stage: "fill", message: "抖音：" + msg })
@@ -1521,13 +1525,14 @@
       }
 
       // 视频入口（默认页签即「上传视频」）
-      say("上传视频（含背景音乐，约 " + Math.round(imgs.length * 2.5) + " 秒，录制后自动下载一份到下载目录供试播）...");
+      say("查找视频上传入口...");
       clickByText(["上传视频"]);
       await sleep(2000);
       const videoInput = await waitFor(
         () => q(['input[type="file"][accept*="video"]']),
         6000
       );
+      say(videoInput ? "找到视频上传框，开始合成视频（约 " + Math.round(imgs.length * 2.5) + " 秒）..." : "未找到视频上传框");
 
       let videoDataURL = null;
       try {
@@ -1598,17 +1603,40 @@
 
   // ---------- 运行入口 ----------
   // 适配器版本号：附在每条结果消息里，用于确认页面运行的是哪一版代码
-  const ADAPTER_VERSION = "0.5.1";
+  const ADAPTER_VERSION = "0.5.2";
+
+  // 页面内诊断浮层：每步与报错实时显示在页面左上角（黑底绿字），
+  // 远程调试时直接读 DOM 即可知道卡在哪一步，不依赖弹窗日志
+  function overlayLog(msg) {
+    try {
+      let el = document.getElementById("__wms_overlay");
+      if (!el) {
+        el = document.createElement("div");
+        el.id = "__wms_overlay";
+        el.style.cssText =
+          "position:fixed;top:8px;left:8px;z-index:2147483647;background:rgba(0,0,0,.85);color:#0f0;font:12px/1.6 monospace;padding:10px 14px;border-radius:8px;max-width:460px;white-space:pre-wrap;pointer-events:none;box-shadow:0 2px 8px rgba(0,0,0,.4)";
+        document.body.appendChild(el);
+      }
+      el.textContent +=
+        (el.textContent ? "\n" : "") +
+        new Date().toTimeString().slice(0, 8) +
+        " [v" + ADAPTER_VERSION + "] " +
+        msg;
+    } catch (e) {}
+  }
 
   async function runFill(platformId, payload, retries, phase) {
     retries = retries || 3;
+    overlayLog(platformId + " 填充开始");
     for (let i = 0; i < retries; i++) {
       if (FILLS[platformId]) {
         try {
           const r = await FILLS[platformId](payload, phase);
           if (r && r.message) r.message = `[v${ADAPTER_VERSION}] ` + r.message;
+          overlayLog(platformId + " 填充结束：" + (r ? r.message || r.method : "无返回"));
           return r;
         } catch (e) {
+          overlayLog(platformId + " 第" + (i + 1) + "轮报错：" + (e && e.stack ? e.stack.split("\n")[0] : e));
           if (i === retries - 1) {
             return clipboardFallback(
               payload.markdown,
