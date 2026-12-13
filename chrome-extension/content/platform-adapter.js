@@ -1049,8 +1049,36 @@
         // 粘贴净化后的富文本 HTML；纯文本兜底用净化文本（不用 Markdown 源码，
         // 防止编辑器优先取 text/plain 时把 ##、> 等符号原样显示）
         const m = await fillRichEditor(editor, sanitizeRichHtml(p.html), mdToPlainText(p.markdown));
+        // 自动添加文章封面：点「添加文章封面」→ 上传标题封面图 → 确认
+        let coverOk = false;
+        try {
+          if (clickByText(["添加文章封面"])) {
+            await sleep(2200);
+            const inp = await waitFor(
+              () => qVisible(['input[type="file"][accept*="image"]']) || q('input[type="file"][accept*="image"]'),
+              6000
+            );
+            if (inp) {
+              const cover = await generateCoverImage(p.title);
+              const n = await uploadImages(inp, [cover], 1);
+              await sleep(3500); // 等待上传/裁剪预览
+              const okBtn = findButtonByText(["确定", "确认", "完成"]);
+              if (okBtn) {
+                realClick(okBtn);
+                await sleep(1500);
+              }
+              coverOk = n > 0;
+            }
+          }
+        } catch (e) {}
         if (m) {
-          return { ok: titleOk, method: m, message: titleOk ? "富文本已填充（知乎不支持表格，已转为文本）" : "正文已填，标题需手动填写" };
+          return {
+            ok: titleOk,
+            method: m,
+            message:
+              (titleOk ? "富文本已填充（知乎不支持表格，已转为文本）" : "正文已填，标题需手动填写") +
+              (coverOk ? "；封面已自动上传" : coverOk === false ? "；封面请手动添加" : ""),
+          };
         }
         return clipboardFallback(p.markdown, p.html, "知乎编辑器填充失败，内容已复制，请手动粘贴");
       }
@@ -1161,8 +1189,76 @@
           if (len(target) >= okLen) { method = "insertText"; break; }
           await sleep(1500);
         }
+        // 自动上传展示封面（单图）：优先找隐藏的图片 file input 直接注入；
+        // 没有则点击「展示封面」区的 + 号上传框后再找
+        let coverOk = false;
+        try {
+          let coverInput =
+            qVisible(['input[type="file"][accept*="image"]']) ||
+            q('input[type="file"][accept*="image"]');
+          if (!coverInput) {
+            const plus = Array.from(document.querySelectorAll("div, span, label")).find((e) => {
+              const r = e.getBoundingClientRect();
+              return (
+                r.width >= 80 && r.width <= 220 &&
+                r.height >= 80 && r.height <= 220 &&
+                /upload|cover|poster|image-picker/i.test(String(e.className))
+              );
+            });
+            if (plus) {
+              realClick(plus);
+              await sleep(1500);
+            }
+            coverInput =
+              qVisible(['input[type="file"][accept*="image"]']) ||
+              q('input[type="file"][accept*="image"]');
+          }
+          if (coverInput) {
+            const cover = await generateCoverImage(p.title);
+            const n = await uploadImages(coverInput, [cover], 1);
+            await sleep(3000);
+            coverOk = n > 0;
+          }
+        } catch (e) {}
+
+        // 作品声明：勾选「个人观点，仅供参考」
+        let declOk = false;
+        try {
+          const leaf = Array.from(document.querySelectorAll("span, div, label")).find(
+            (e) => {
+              const t = (e.textContent || "").replace(/\s/g, "");
+              return (
+                e.children.length === 0 &&
+                t.indexOf("个人观点") === 0 &&
+                t.length <= 16 &&
+                e.getBoundingClientRect().width > 0
+              );
+            }
+          );
+          if (leaf) {
+            const holder = leaf.closest("label") || leaf.parentElement;
+            const cb =
+              (holder && holder.querySelector('input[type="checkbox"]')) ||
+              leaf.querySelector('input[type="checkbox"]');
+            if (cb) {
+              if (!cb.checked) {
+                realClick(cb.closest("label") || cb);
+                await sleep(600);
+              }
+              declOk = !!cb.checked;
+            }
+          }
+        } catch (e) {}
+
         if (method) {
-          return { ok: true, method, message: titleOk ? "标题已替换，富文本已填充（请确认封面与图片）" : "正文已填充，标题需手动填写（2~30字）" };
+          return {
+            ok: true,
+            method,
+            message:
+              (titleOk ? "标题已替换，富文本已填充" : "正文已填充，标题需手动填写（2~30字）") +
+              (coverOk ? "；封面已自动上传" : "；封面请手动添加") +
+              (declOk ? "；作品声明已勾选个人观点" : "；作品声明请手动勾选"),
+          };
         }
         return clipboardFallback(p.markdown, p.html, "头条编辑器填充失败，内容已复制，请手动粘贴");
       }
@@ -2000,7 +2096,7 @@
 
   // ---------- 运行入口 ----------
   // 适配器版本号：附在每条结果消息里，用于确认页面运行的是哪一版代码
-  const ADAPTER_VERSION = "0.6.15";
+  const ADAPTER_VERSION = "0.6.16";
 
   // 页面内诊断日志：应用户要求不再在页面上显示打印框，仅输出到控制台
   // （F12 → Console 可看完整日志；后台声明阶段会用 CDP Runtime.consoleAPICalled 同步）
