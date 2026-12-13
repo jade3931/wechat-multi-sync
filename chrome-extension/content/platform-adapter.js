@@ -1603,7 +1603,7 @@
 
   // ---------- 运行入口 ----------
   // 适配器版本号：附在每条结果消息里，用于确认页面运行的是哪一版代码
-  const ADAPTER_VERSION = "0.5.2";
+  const ADAPTER_VERSION = "0.5.3";
 
   // 页面内诊断浮层：每步与报错实时显示在页面左上角（黑底绿字），
   // 远程调试时直接读 DOM 即可知道卡在哪一步，不依赖弹窗日志
@@ -1627,6 +1627,9 @@
 
   async function runFill(platformId, payload, retries, phase) {
     retries = retries || 3;
+    // 只在主 frame 执行：后台按 allFrames 注入并调用，若 iframe 里也各跑一份，
+    // 会出现双份图片生成/双份上传/互相抢点击的混乱（抖音新版发布页尤其明显）
+    if (window !== window.top) return null;
     overlayLog(platformId + " 填充开始");
     for (let i = 0; i < retries; i++) {
       if (FILLS[platformId]) {
