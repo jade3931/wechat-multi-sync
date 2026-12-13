@@ -7,7 +7,7 @@
   window.WMS_PLATFORMS = window.WMS_PLATFORMS || {};
   window.WMS_PLATFORMS["juejin"] = {
     id: "juejin",
-    version: "1.0.0",
+    version: "1.1.0",
     fill: function (p, phase) {
       return (async function (p, phase) {
         with (window.WMS || {}) {
@@ -39,11 +39,42 @@
       );
       if (editor) {
         say("掘金：已定位编辑器，开始填充正文...");
-        let m = await fillCodeEditor(editor, p.markdown, sels);
-        // 合成粘贴被掘金编辑器忽略（正文空白）→ CDP 真实键入兜底
-        if (!m) {
-          say("掘金：合成粘贴无效，改用 CDP 真实键入正文...");
-          m = await cdpFillEditor(p.markdown, sels);
+        // v0.8.1 防重挂载清空（「有时成功有时空白」的根因）：草稿创建完成后
+        // 编辑器会重挂载，时机不固定——有时恰好落在填充校验之后，把已写入
+        // 的内容清空。改为「填充 → 盯梢 6 秒 → 被清则重灌」，最多 3 轮
+        let m = null;
+        for (let round = 0; round < 3 && !m; round++) {
+          const cur =
+            pickMainEditor(Array.from(document.querySelectorAll(sels.join(",")))) ||
+            qVisible(sels) ||
+            q(sels);
+          if (!cur) {
+            await sleep(1000);
+            continue;
+          }
+          if (round > 0) say("掘金：第 " + (round + 1) + " 轮填充...");
+          m = await fillCodeEditor(cur, p.markdown, sels);
+          if (!m) m = await cdpFillEditor(p.markdown, sels);
+          if (m) {
+            for (let i = 0; i < 6; i++) {
+              await sleep(1000);
+              const again =
+                pickMainEditor(Array.from(document.querySelectorAll(sels.join(",")))) ||
+                qVisible(sels) ||
+                q(sels);
+              const len = again ? ((again.textContent || again.value || "") + "").length : 0;
+              if (len < 20) {
+                say("掘金：检测到编辑器重挂载清空内容，自动重灌...");
+                m = null;
+                break;
+              }
+            }
+          }
+        }
+        // 标题同样可能因重挂载被清：填充结束后复查，空了就重写
+        const titleEl2 = q(['textarea[placeholder*="标题"]', ".title-input textarea", 'input[placeholder*="标题"]']);
+        if (!titleOk || !titleEl2 || ((titleEl2.value || "").trim().length < 2)) {
+          setTitle(['textarea[placeholder*="标题"]', ".title-input textarea", 'input[placeholder*="标题"]'], p.title);
         }
         if (m) {
           return { ok: true, method: m, message: "已填充（发布前请选分类和标签）" };

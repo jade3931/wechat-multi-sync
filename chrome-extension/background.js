@@ -231,16 +231,20 @@ async function mwFillBaijiahao(p) {
       });
       if (eds.length) {
         const ph = (e) => e.getAttribute("data-placeholder") || e.getAttribute("placeholder") || "";
-        title = eds.find((e) => ph(e).includes("标题")) || eds[0];
+        // v0.8.1：新版 FeEditorApp 的标题可能是 input/textarea 而非 contenteditable
+        const titleInput = Array.from(document.querySelectorAll("input, textarea")).find((e) => {
+          const r = e.getBoundingClientRect();
+          return r.width > 200 && r.height > 20 && r.height < 120 &&
+            /标题|title/i.test((e.getAttribute("placeholder") || "") + String(e.className || ""));
+        });
+        title = eds.find((e) => ph(e).includes("标题")) || titleInput || eds[0];
+        const titleIsInput = title.tagName === "INPUT" || title.tagName === "TEXTAREA";
         const tr = title.getBoundingClientRect();
-        body =
-          eds
-            .filter((e) => e !== title && e.getBoundingClientRect().top >= tr.top + 20)
-            .sort((a, b) => {
-              const ra = a.getBoundingClientRect();
-              const rb = b.getBoundingClientRect();
-              return rb.width * rb.height - ra.width * ra.height;
-            })[0] || null;
+        const area = (e) => e.getBoundingClientRect().width * e.getBoundingClientRect().height;
+        const pool = titleIsInput ? eds : eds.filter((e) => e !== title);
+        const below = pool.filter((e) => e.getBoundingClientRect().top >= tr.top + 20).sort((a, b) => area(b) - area(a));
+        body = below[0] || pool.sort((a, b) => area(b) - area(a))[0] || null;
+        if (body === title) body = null; // 单框被当成标题时宁可不填，交给 CDP 逐框兜底
       }
       if (!(title && body)) await sleep(500);
     }
@@ -254,10 +258,22 @@ async function mwFillBaijiahao(p) {
       sel.removeAllRanges();
       sel.addRange(range);
     };
-    // 标题：全选替换
-    caret(title);
-    document.execCommand("insertText", false, String(p.title || "").slice(0, 40));
-    await sleep(300);
+    // 标题：全选替换（input/textarea 用 select()，contenteditable 用 Range）
+    if (title.tagName === "INPUT" || title.tagName === "TEXTAREA") {
+      title.focus();
+      try { title.select(); } catch (e) {}
+      document.execCommand("insertText", false, String(p.title || "").slice(0, 40));
+      await sleep(300);
+      if ((title.value || "").trim().length < 2) {
+        const proto = title.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        Object.getOwnPropertyDescriptor(proto, "value").set.call(title, String(p.title || "").slice(0, 40));
+        title.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    } else {
+      caret(title);
+      document.execCommand("insertText", false, String(p.title || "").slice(0, 40));
+      await sleep(300);
+    }
     // 正文：导语 + 清理开头代码碎片（textContent 无换行符，不能按行匹配）
     const plain = String(p.markdown || "")
       .replace(/```[\s\S]*?```/g, (m) => m.replace(/```\w*\n?/g, ""))
@@ -296,7 +312,7 @@ async function mwFillBaijiahao(p) {
         }
       }
     }
-    const titleLen = (title.textContent || "").trim().length;
+    const titleLen = (title.tagName === "INPUT" || title.tagName === "TEXTAREA" ? title.value || "" : title.textContent || "").trim().length;
     const bodyLen = (body.textContent || "").trim().length;
     return {
       ok: bodyLen > 50,
@@ -817,7 +833,9 @@ const CDPF_SNAP = `(function(){
     for (var i = 0; i < all.length; i++) {
       var e = all[i];
       var r = e.getBoundingClientRect();
-      if (!(r.width > 100 && r.height > 50)) continue;
+      var isField = e.tagName === "TEXTAREA" || e.tagName === "INPUT";
+      // 输入框（标题可能是 input）允许更矮的尺寸；contenteditable 要求大面积
+      if (!(r.width > 100 && r.height > (isField ? 20 : 50))) continue;
       var ph = "";
       try { ph = e.getAttribute("placeholder") || e.getAttribute("data-placeholder") || e.getAttribute("data-placeholder2") || ""; } catch (err) {}
       var cls = "";
@@ -912,6 +930,36 @@ async function cdpFillFrames(tabId, kind, payload) {
   };
   const progress = (m) =>
     chrome.runtime.sendMessage({ type: "progress", stage: "fill", message: m }).catch(() => {});
+  // v0.8.1：CDP 兜底成功后，清掉所有 frame 里内容脚本早前弹的错误提示
+  //（子 frame 在页签切换前找不到编辑器就先报了「未定位到编辑器」，而内容
+  // 随后才由 CDP 写入——旧提示不清理会被误认为「填好了还报错」）
+  const clearOverlays = async (frames) => {
+    const all = [{ tgt: mainTarget }].concat(frames || []);
+    for (const f of all) {
+      try {
+        await evalOn(f.tgt, `(function(){
+          var el = document.getElementById("__wms_overlay__");
+          if (el) el.remove();
+          return 1;
+        })()`);
+      } catch (e) {}
+    }
+  };
+  const showOkOverlay = async (msg) => {
+    try {
+      await evalOn(mainTarget, `(function(){
+        var old = document.getElementById("__wms_overlay__");
+        if (old) old.remove();
+        var d = document.createElement("div");
+        d.id = "__wms_overlay__";
+        d.style.cssText = "position:fixed;top:20px;right:20px;z-index:2147483647;max-width:380px;background:#166534;color:#fff;padding:14px 18px;border-radius:10px;font-size:14px;line-height:1.6;box-shadow:0 8px 24px rgba(0,0,0,.3);font-family:system-ui";
+        d.textContent = "【公众号同步】" + ${JSON.stringify(msg)};
+        document.documentElement.appendChild(d);
+        setTimeout(function(){ if (d.parentNode) d.parentNode.removeChild(d); }, 12000);
+        return true;
+      })()`);
+    } catch (e) {}
+  };
   // 单框填充：focus → 全选 → Input.insertText → 字数校验
   const fillOne = async (tgt, i, text, minOk) => {
     if (!(await evalOn(tgt, cdpfFocusExpr(i)))) return { ok: false, why: "元素已消失" };
@@ -965,23 +1013,24 @@ async function cdpFillFrames(tabId, kind, payload) {
       }
       return best;
     };
-    // 百家号字段挑选：取候选最多的 frame，标题=placeholder 含标题/最上方大框，
-    // 正文=标题下方面积最大者
+    // 百家号字段挑选：正文=最大的非 AI contenteditable；标题=placeholder/
+    // 类名含「标题/title」的框（input/textarea/contenteditable 皆可——
+    // v0.8.1 实测新版 FeEditorApp 的标题是普通输入框）
     const pickBjh = (frames) => {
-      let bestFrame = null;
+      let body = null;
+      let title = null;
       for (const f of frames) {
-        const cands = f.snap.cands.filter((c) => !c.ai && c.w > 200 && c.h > 40);
-        if (!cands.length) continue;
-        if (!bestFrame || cands.length > bestFrame.cands.length) bestFrame = { f, cands };
+        for (const c of f.snap.cands) {
+          if (c.ai) continue;
+          if (/标题|title/i.test(c.ph + " " + c.cls)) {
+            if (!title || c.y < title.y) title = { ...c, f };
+            continue;
+          }
+          if (c.w > 200 && c.h > 40 && (!body || c.w * c.h > body.w * body.h)) body = { ...c, f };
+        }
       }
-      if (!bestFrame) return null;
-      const cs = bestFrame.cands.slice().sort((a, b) => b.w * b.h - a.w * a.h);
-      const title =
-        bestFrame.cands.find((c) => /标题|title/i.test(c.ph + " " + c.cls)) ||
-        bestFrame.cands.slice().sort((a, b) => a.y - b.y)[0];
-      const below = cs.filter((c) => c !== title && c.y >= title.y + 20);
-      const body = below[0] || cs.find((c) => c !== title) || null;
-      return { f: bestFrame.f, title: title || null, body };
+      if (title && body && title.f === body.f && title.i === body.i) title = null;
+      return { title, body };
     };
 
     for (let round = 0; round < 2; round++) {
@@ -994,6 +1043,8 @@ async function cdpFillFrames(tabId, kind, payload) {
           const minOk = Math.min(50, Math.max(20, Math.floor(text.length / 4)));
           const r1 = await fillOne(hit.f.tgt, hit.c.i, text, minOk);
           if (r1.ok) {
+            await clearOverlays(frames);
+            await showOkOverlay("CSDN 填充成功：正文已用 CDP 真实键入写入编辑器（此前红色提示是切换页签前的误报，可忽略）");
             return { ok: true, method: "cdp-frames", message: "正文已用 CDP 真实键入写入 CSDN 编辑器（Markdown 语法保留）" };
           }
         } else if (frames.length && round === 0) {
@@ -1012,14 +1063,20 @@ async function cdpFillFrames(tabId, kind, payload) {
           let titleOk = false;
           let bodyOk = false;
           if (hit.title) {
-            const r1 = await fillOne(hit.f.tgt, hit.title.i, String(payload.title || "").slice(0, 40), 2);
+            const r1 = await fillOne(hit.title.f.tgt, hit.title.i, String(payload.title || "").slice(0, 40), 2);
             titleOk = r1.ok;
           }
           if (hit.body) {
-            const r2 = await fillOne(hit.f.tgt, hit.body.i, plain, Math.min(50, Math.max(20, Math.floor(plain.length / 4))));
+            const r2 = await fillOne(hit.body.f.tgt, hit.body.i, plain, Math.min(50, Math.max(20, Math.floor(plain.length / 4))));
             bodyOk = r2.ok;
           }
           if (bodyOk || titleOk) {
+            await clearOverlays(frames);
+            await showOkOverlay(
+              "百家号填充成功：" + (titleOk ? "标题已写入" : "标题需手动补") +
+              "、正文" + (bodyOk ? "已写入（纯文本，图片/排版需手动补）" : "需手动粘贴") +
+              "（此前红色提示是误报，可忽略）"
+            );
             return {
               ok: true,
               method: "cdp-frames",
@@ -1042,6 +1099,18 @@ async function cdpFillFrames(tabId, kind, payload) {
   }
 }
 
+// v0.8.1 静默标记：csdn/baijiahao 内容脚本填充失败时不弹错（后台还有
+// 主世界/CDP 逐框兜底），由 publishToPlatform 按最终结果统一提示
+async function markQuietFallback(tabId) {
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId, allFrames: true },
+      func: () => { try { window.__wms_quietFallback = true; } catch (e) {} },
+      world: "ISOLATED",
+    });
+  } catch (e) {}
+}
+
 async function publishToPlatform(platformId, payload) {
   const platform = PLATFORMS[platformId];
   if (!platform) return { ok: false, message: "未知平台" };
@@ -1054,6 +1123,9 @@ async function publishToPlatform(platformId, payload) {
     await waitForTab(tab.id, 30000);
     await new Promise((r) => setTimeout(r, 3000)); // SPA 渲染余量
     await injectAdapter(tab.id);
+    if (platformId === "csdn" || platformId === "baijiahao") {
+      await markQuietFallback(tab.id);
+    }
     let r = await runFillOn(tab.id, platformId, payload);
     // 兜底：ISOLATED world 填充失败时，用 chrome.debugger 在主世界重试
     if ((!r || !r.ok || r.method === "clipboard") && MW_FILLERS[platformId]) {
@@ -1095,6 +1167,17 @@ async function publishToPlatform(platformId, payload) {
     if (platformId === "douyin" && r && r.ok) {
       const decl = await cdpFixDeclaration(tab.id);
       if (r.message) r.message = `自主声明：${decl.note}；` + r.message;
+    }
+    // v0.8.1 静默模式下最终仍失败（clipboard）→ 主 frame 补弹最终提示
+    if (r && r.method === "clipboard" && (platformId === "csdn" || platformId === "baijiahao")) {
+      try {
+        await chrome.scripting.executeScript({
+          target: { tabId: tab.id },
+          func: (m) => { try { window.WMS && window.WMS.showOverlay(m, 15000); } catch (e) {} },
+          args: [String((r && r.message) || "填充失败，内容已复制，请手动粘贴")],
+          world: "ISOLATED",
+        });
+      } catch (e) {}
     }
     return r || { ok: false, message: "适配器无返回" };
   } catch (e) {

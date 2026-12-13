@@ -546,7 +546,10 @@
       }
     } catch (e) {}
     const msg = message + diag;
-    showOverlay(msg, 15000);
+    // v0.8.1 静默模式（csdn/baijiahao）：后台还有主世界/CDP 逐框两级兜底，
+    // 内容脚本过早弹错会造成「内容填好了还报错」的误解（实测）——
+    // 失败提示由后台按最终结果统一给出
+    if (window.__wms_quietFallback !== true) showOverlay(msg, 15000);
     return { ok: true, method: "clipboard", message: msg };
   }
 
@@ -1002,7 +1005,7 @@
 
   // ---------- 运行入口 ----------
   // 适配器版本号：附在每条结果消息里，用于确认页面运行的是哪一版代码
-  const ADAPTER_VERSION = "0.8.0";
+  const ADAPTER_VERSION = "0.8.1";
 
   // 页面内诊断日志：应用户要求不再在页面上显示打印框，仅输出到控制台
   // （F12 → Console 可看完整日志；后台声明阶段会用 CDP Runtime.consoleAPICalled 同步）

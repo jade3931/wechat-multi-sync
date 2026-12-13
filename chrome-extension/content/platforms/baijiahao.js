@@ -13,20 +13,23 @@
         with (window.WMS || {}) {
       // 百家号已直连图文编辑器 URL；若落到管理页则点「发布作品→发布图文」兜底
       dismissBjhErrorDialog(); // 先关掉可能的报错弹窗（如上一轮误传视频弹出的）
-      // 百家号标题/正文都是 contenteditable 且 placeholder 不一定挂在属性上，
-      // 按「面积最大」选框曾误把标题框当正文（全文灌进标题 4730/64）。
-      // 改用「位置序」定位：文档序第一个大编辑框=标题，标题下方面积最大者=正文
+      // v0.8.1 关键修复：新版百家号编辑器（FeEditorApp）的标题框可能是普通
+      // input/textarea 而非 contenteditable——旧逻辑只收集 contenteditable，
+      // 找到 1 个正文框时因「凑不齐标题+正文两个框」整体失败（实测诊断明明
+      // 报出 DIV.FeEditorApp-…-editor 却「未能进入百家号编辑器」）。
+      // 标题改为「contenteditable + 标题输入框」两路查找，单正文框也能填
+      const aiExclude = (e) => {
+        // 旧过滤含 [class*='panel'] 会误杀外层容器类名含 panel 的真编辑器，
+        // 只排除明确是 AI 助手/聊天面板的容器
+        const panel = e.closest("[class*='assistant'], [class*='helper']");
+        return /assistant|助手|ai-creator|ai[-_]panel|ai[-_]tool|chat/i.test(String(e.className) + " " + ((panel && panel.className) || ""));
+      };
       const findBjhFields = () => {
         const collect = (doc) =>
           Array.from(doc.querySelectorAll("[contenteditable='true']")).filter((e) => {
             const r = e.getBoundingClientRect();
             if (r.width <= 200 || r.height <= 40) return false;
-            // v0.8.0 修复：旧过滤含 [class*='panel']，百家号编辑器外层容器
-            // 类名常含 panel（FeEditorApp 的包裹层），把真编辑器也误杀了
-            //（实测诊断明明报出 DIV.FeEditorApp-…-editor 却「未能进入编辑器」）。
-            // 只排除明确是 AI 助手/聊天面板的容器
-            const panel = e.closest("[class*='assistant'], [class*='helper']");
-            return !/assistant|助手|ai-creator|ai[-_]panel|ai[-_]tool|chat/i.test(String(e.className) + " " + ((panel && panel.className) || ""));
+            return !aiExclude(e);
           });
         let eds = collect(document);
         // 正文可能藏在同源 iframe 里：顶层文档找不到第二个编辑框时去 iframe 找
@@ -44,18 +47,45 @@
           e.getAttribute("placeholder") ||
           e.getAttribute("data-placeholder2") ||
           "";
-        const title = eds.find((e) => ph(e).includes("标题")) || eds[0];
+        const looksTitle = (e) =>
+          /标题|title/i.test(ph(e) + " " + String(e.className || ""));
+        const titleInput = Array.from(document.querySelectorAll("input, textarea")).find((e) => {
+          const r = e.getBoundingClientRect();
+          return r.width > 200 && r.height > 20 && r.height < 120 && looksTitle(e) && !aiExclude(e);
+        });
+        // 标题：① placeholder/类名含标题的 contenteditable ② 标题输入框 ③ 文档序第一个
+        let title = eds.find(looksTitle) || titleInput || eds[0];
+        const titleIsInput = title.tagName === "INPUT" || title.tagName === "TEXTAREA";
         const tr = title.getBoundingClientRect();
-        const below = eds
-          .filter((e) => e !== title && e.getBoundingClientRect().top >= tr.top + 20)
-          .sort(
-            (a, b) =>
-              b.getBoundingClientRect().width * b.getBoundingClientRect().height -
-              a.getBoundingClientRect().width * a.getBoundingClientRect().height
-          );
-        const body = below[0] || null;
+        const area = (e) => e.getBoundingClientRect().width * e.getBoundingClientRect().height;
+        // 正文：标题（若同为 contenteditable）之外，标题下方面积最大者
+        const pool = titleIsInput ? eds : eds.filter((e) => e !== title);
+        const below = pool
+          .filter((e) => e.getBoundingClientRect().top >= tr.top + 20)
+          .sort((a, b) => area(b) - area(a));
+        let body = below[0] || pool.sort((a, b) => area(b) - area(a))[0] || null;
+        // 只有 1 个 contenteditable 且被当成了标题：标题框漏检（不在
+        // contenteditable 里）——把它当正文，标题交给输入框或后续兜底
+        if (body === title && !titleIsInput) {
+          if (titleInput) { title = titleInput; body = eds[0]; }
+          else { body = null; }
+        }
         return body ? { title, body } : null;
       };
+      // 读写助手：标题可能是 input/textarea（value）或 contenteditable（textContent）
+      const setField = (el, txt) => {
+        if (el.tagName === "INPUT" || el.tagName === "TEXTAREA") {
+          setNativeValue(el, txt);
+        } else {
+          el.focus();
+          document.execCommand("selectAll", false, null);
+          document.execCommand("insertText", false, txt);
+        }
+      };
+      const readField = (el) =>
+        el.tagName === "INPUT" || el.tagName === "TEXTAREA"
+          ? (el.value || "").trim()
+          : (el.textContent || "").trim();
       let fields = await waitFor(findBjhFields, 6000);
       if (!fields) {
         clickByText(["发布作品"]);
@@ -69,11 +99,9 @@
         // 标题守护：标题框内容超过 45 字即为被污染，清空重写为真标题
         const guardTitle = async () => {
           try {
-            const t = (titleEl.textContent || "").trim();
+            const t = readField(titleEl);
             if (t.length > 45) {
-              titleEl.focus();
-              document.execCommand("selectAll", false, null);
-              document.execCommand("insertText", false, p.title.slice(0, 40));
+              setField(titleEl, p.title.slice(0, 40));
               await sleep(300);
             }
           } catch (e) {}
@@ -117,7 +145,7 @@
         const repairBjh = async () => {
           try {
             cleanBodyLead();
-            const t = (titleEl.textContent || "").trim();
+            const t = readField(titleEl);
             const b = (editor.textContent || "").trim();
             if (t.length > 45) {
               if (b.length < 50) {
@@ -126,27 +154,23 @@
                 document.execCommand("insertText", false, t.slice(0, 200));
                 await sleep(400);
               }
-              titleEl.focus();
-              document.execCommand("selectAll", false, null);
-              document.execCommand("insertText", false, p.title.slice(0, 40));
+              setField(titleEl, p.title.slice(0, 40));
               await sleep(400);
             }
           } catch (e) {}
         };
-        // 写标题（contenteditable：全选替换），写完校验
+        // 写标题（input→value 赋值；contenteditable→全选替换），写完校验
         let titleOk = false;
         try {
-          titleEl.focus();
-          document.execCommand("selectAll", false, null);
-          document.execCommand("insertText", false, p.title.slice(0, 40));
+          setField(titleEl, p.title.slice(0, 40));
           await sleep(400);
-          const t = (titleEl.textContent || "").trim();
+          const t = readField(titleEl);
           titleOk = t.length > 0 && t.length <= 45 && t.includes(p.title.slice(0, 8));
         } catch (e) {}
         if (!titleOk) {
           try { pasteData(titleEl, null, p.title.slice(0, 40)); } catch (e) {}
           await sleep(800);
-          const t2 = (titleEl.textContent || "").trim();
+          const t2 = readField(titleEl);
           titleOk = t2.length > 0 && t2.length <= 45;
         }
         // 标题合成输入仍无效 → CDP 真实键入（真实点击聚焦 + 全选替换）
@@ -168,14 +192,14 @@
         let leadOk = false;
         for (let i = 0; i < 2 && !leadOk; i++) {
           const beforeBody = (editor.textContent || "").length;
-          const beforeTitle = (titleEl.textContent || "").trim().length;
+          const beforeTitle = readField(titleEl).length;
           try {
             editor.focus();
             placeCaret(editor);
             pasteData(editor, null, lead);
           } catch (e) {}
           await sleep(1200);
-          const curTitle = (titleEl.textContent || "").trim().length;
+          const curTitle = readField(titleEl).length;
           leadOk = (editor.textContent || "").length > beforeBody + 50 && curTitle <= 45;
           // 粘贴误落到标题框：立即清空重写
           if (curTitle > 45 && beforeTitle <= 45) await guardTitle();
