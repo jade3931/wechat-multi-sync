@@ -7,7 +7,7 @@
   window.WMS_PLATFORMS = window.WMS_PLATFORMS || {};
   window.WMS_PLATFORMS["baijiahao"] = {
     id: "baijiahao",
-    version: "1.2.0",
+    version: "1.3.0",
     fill: function (p, phase) {
       return (async function (p, phase) {
         with (window.WMS || {}) {
@@ -185,13 +185,33 @@
 
         // 小红书同款效果：短导语 + 全文长图（封面 + 分页长图）
         const plain = mdToPlainText(p.markdown);
+        // v0.8.7 导语去代码碎片（实测截图正文开头「}}这是上一篇…」）：
+        // 文章以代码块尾巴/JSON 残片开头时 mdToPlainText 会保留代码内容，
+        // 导语开头必然带出「}}」等符号；cleanBodyLead 在编辑器里删会被
+        // 编辑器框架重渲染还原（CDP 键入路径实测无效）——治本 = 在源头
+        // 剥掉开头代码碎片，循环剥离直到遇到正常文字。长图不受影响
+        //（generateArticleImages 仍用完整 plain，代码内容保留在长图里）
+        const stripLeadJunk = (s) => {
+          let out = String(s || "");
+          for (let i = 0; i < 6; i++) {
+            const m = out.match(/^[{}[\];<>`\s]{1,40}/);
+            if (!m || !/[{}[\];<>`]/.test(m[0])) break; // 必须确实含代码符号
+            const next = out.charAt(m[0].length);
+            // 下一字符须是正常文字且剩余内容足够长，避免误剥
+            if (next && !/[\s{}[\];<>`\s]/.test(next) && out.length > m[0].length + 20) {
+              out = out.slice(m[0].length).replace(/^\s+/, "");
+            } else break;
+          }
+          return out;
+        };
+        const plainLead = stripLeadJunk(plain);
         const pages = await generateArticleImages(p.title, plain, 17);
         const imgs = [await generateCoverImage(p.title), ...pages];
 
         // 先填短导语到正文框，校验：正文增长 且 标题框没被污染
         const lead =
-          plain.slice(0, 200) +
-          (plain.length > 200 ? "……\n\n📄 完整内容已整理成图片，往下看 👇" : "");
+          plainLead.slice(0, 200) +
+          (plainLead.length > 200 ? "……\n\n📄 完整内容已整理成图片，往下看 👇" : "");
         let leadOk = false;
         for (let i = 0; i < 2 && !leadOk; i++) {
           const beforeBody = (editor.textContent || "").length;
