@@ -1608,23 +1608,68 @@
         if (n) {
           say("视频已上传，等待转码与填充描述...");
           await sleep(10000); // 等视频转码处理
-          const desc = await waitFor(
-            () =>
-              q([
-                'div[contenteditable="true"][data-placeholder*="描述"]',
-                'div[contenteditable="true"][data-placeholder*="简介"]',
-                ".ql-editor[contenteditable='true']",
-                'textarea[placeholder*="描述"]',
-                'div[contenteditable="true"]',
-              ]),
-            10000
-          );
+          // 描述框优先可见元素，避免粘进隐藏编辑器
+          const descSelector = () =>
+            qVisible([
+              'div[contenteditable="true"][data-placeholder*="描述"]',
+              'div[contenteditable="true"][data-placeholder*="简介"]',
+              ".ql-editor[contenteditable='true']",
+              'textarea[placeholder*="描述"]',
+              'div[contenteditable="true"]',
+            ]);
+          const desc = await waitFor(descSelector, 10000);
           const filled = desc ? await fillDesc(desc) : false;
-          say("填充完成：" + safeCaption.length + " 字描述" + (nameOk ? " + 作品名称" : ""));
+
+          // 描述看门狗：抖音 AI（快速填写/发文助手）会在上传后自动改写描述
+          // 为全文，导致 1000/1000 超限——持续监测，超 620 字立即清空重填
+          for (let k = 0; k < 5; k++) {
+            await sleep(4000);
+            const cur = descSelector();
+            if (!cur) continue;
+            const curLen = ((cur.textContent || cur.value || "") + "").replace(/\s+/g, "").length;
+            if (curLen > 620) {
+              overlayLog("描述被抖音AI改写（" + curLen + " 字），自动恢复精简文案...");
+              clearDesc(cur);
+              insertPlainText(cur, safeCaption) || pasteData(cur, null, safeCaption);
+            }
+          }
+
+          // 背景音乐：页面内合成音轨受浏览器自动播放策略限制（无用户手势时
+          // AudioContext suspended，录制 0 字节），改用抖音自带正版音乐库
+          say("自动添加背景音乐（抖音音乐库）...");
+          let musicOk = false;
+          try {
+            clickByText(["添加音乐"]);
+            await sleep(3000);
+            // 音乐面板里选第一首「使用」按钮（严格匹配文案，避免误点）
+            const useBtn = await waitFor(() => {
+              const btns = Array.from(
+                document.querySelectorAll("button, a, div, span")
+              ).filter(
+                (el) =>
+                  /^使用$|^使用此音乐$|^添加$/.test((el.textContent || "").trim()) &&
+                  el.getBoundingClientRect().height > 10 &&
+                  el.getBoundingClientRect().width > 20
+              );
+              return btns[0] || null;
+            }, 6000);
+            if (useBtn) {
+              useBtn.click();
+              await sleep(2000);
+              musicOk = true;
+              overlayLog("背景音乐已从抖音音乐库添加（第一首）");
+            } else {
+              overlayLog("未找到音乐面板的使用按钮，需手动添加音乐");
+            }
+          } catch (e) {
+            overlayLog("自动添加音乐异常：" + e.message);
+          }
+
+          say("填充完成：" + safeCaption.length + " 字描述" + (nameOk ? " + 作品名称" : "") + (musicOk ? " + 背景音乐" : ""));
           return {
             ok: true,
             method: "douyin-video",
-            message: `短视频已上传（${imgs.length} 个画面串成，约 ${Math.round(imgs.length * 2.5)} 秒，已合成背景音乐），视频已自动下载到「下载」目录可先试播；描述 ${safeCaption.length} 字（≤600 上限）${nameOk ? "、作品名称已填" : ""}${filled ? "并填充完成" : "填充失败请手动粘贴"}，请确认后手动点击发布`,
+            message: `短视频已上传（${imgs.length} 个画面串成，约 ${Math.round(imgs.length * 2.5)} 秒），视频已自动下载到「下载」目录可先试播；描述 ${safeCaption.length} 字（带看门狗防AI改写）${nameOk ? "、作品名称已填" : ""}${musicOk ? "、背景音乐已从抖音音乐库添加" : "，背景音乐请点右侧「添加音乐」手动选一首"}；${filled ? "描述填充完成" : "描述填充失败请手动粘贴"}，请确认后手动点击发布`,
           };
         }
       }
@@ -1667,7 +1712,7 @@
 
   // ---------- 运行入口 ----------
   // 适配器版本号：附在每条结果消息里，用于确认页面运行的是哪一版代码
-  const ADAPTER_VERSION = "0.5.4";
+  const ADAPTER_VERSION = "0.5.5";
 
   // 页面内诊断浮层：每步与报错实时显示在页面左上角（黑底绿字），
   // 远程调试时直接读 DOM 即可知道卡在哪一步，不依赖弹窗日志
