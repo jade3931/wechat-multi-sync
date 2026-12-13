@@ -194,11 +194,11 @@
         const stripLeadJunk = (s) => {
           let out = String(s || "");
           for (let i = 0; i < 6; i++) {
-            const m = out.match(/^[{}[\];<>`\s]{1,40}/);
-            if (!m || !/[{}[\];<>`]/.test(m[0])) break; // 必须确实含代码符号
+            const m = out.match(/^[{}[\];<>\s]{1,40}/);
+            if (!m || !/[{}[\];<>]/.test(m[0])) break; // 必须确实含代码符号
             const next = out.charAt(m[0].length);
             // 下一字符须是正常文字且剩余内容足够长，避免误剥
-            if (next && !/[\s{}[\];<>`\s]/.test(next) && out.length > m[0].length + 20) {
+            if (next && !/[\s{}[\];<>\s]/.test(next) && out.length > m[0].length + 20) {
               out = out.slice(m[0].length).replace(/^\s+/, "");
             } else break;
           }
