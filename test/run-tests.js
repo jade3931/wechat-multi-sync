@@ -243,6 +243,14 @@ for (const id of registered) {
     ok("fillCodeEditor 已接幂等守卫（已含目标内容不再写入）");
   else bad("fillCodeEditor 缺幂等守卫", "编辑器残留内容时再写入会重复");
 
+  // v0.9.3 CodeMirror 官方 API 主世界写入（合成事件时序免疫的治本路径）
+  if (/function mwFillJuejin\b/.test(bgSrc) && /juejin:\s*mwFillJuejin/.test(bgSrc))
+    ok("掘金已接主世界 CM6 API 填充（EditorView.dispatch 整文档替换）");
+  else bad("掘金未接 mwFillJuejin", "合成 DOM 事件对 CM6 时序敏感，反复空白");
+  if (/假成功/.test(bgSrc) && /cdpVerifyFilled\(tab\.id, minLen, true\)/.test(bgSrc))
+    ok("掘金已接「假成功」复查（成功判定后 3 秒复核内容还在才放行）");
+  else bad("掘金缺假成功复查", "成功判定后重挂载清空会漏网（保存成功但正文空白）");
+
   console.log("");
   if (failures === 0) {
     console.log("全部通过 ✓ (" + (registered.length + 1) + " 项分发 + " + platformFiles.length + " 个模块审计)");

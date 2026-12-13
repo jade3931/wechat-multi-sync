@@ -325,7 +325,86 @@ async function mwFillBaijiahao(p) {
   }
 }
 
-const MW_FILLERS = { toutiao: mwFillToutiao, baijiahao: mwFillBaijiahao };
+// v0.9.3 掘金专用主世界填充：CodeMirror 6 官方 API 直接写入。
+// 背景：掘金编辑器重挂载/srcdoc iframe/plaintext-only 反复多变，合成 DOM
+// 事件（paste/execCommand/CDP 键入）的成功率随时序波动（实测反复空白）。
+// EditorView.dispatch 是编辑器自己的数据通道（等同程序化改文档），
+// 不依赖焦点/选区/事件派发，时序免疫——治本路径。
+// 兜底：主世界 focus+Selection 全选+execCommand insertText。
+async function mwFillJuejin(p) {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const md = String(p.markdown || "");
+  const norm = (s) => String(s || "").replace(/\s+/g, "");
+  const probe = norm(md).slice(0, 40);
+  const okLen = Math.min(50, Math.max(20, Math.floor(md.length / 4)));
+  const notes = [];
+  // 主文档 + 同源 iframe 递归（srcdoc 可达；跨域自动跳过）
+  const docsOf = () => {
+    const docs = [document];
+    const dig = (doc, depth) => {
+      if (!doc || depth > 4) return;
+      let fs = [];
+      try { fs = Array.from(doc.querySelectorAll("iframe")); } catch (e) {}
+      for (const f of fs) {
+        try {
+          if (f.contentDocument) { docs.push(f.contentDocument); dig(f.contentDocument, depth + 1); }
+        } catch (e) {}
+      }
+    };
+    dig(document, 0);
+    return docs;
+  };
+  // 最多 8 轮 × 2 秒：覆盖草稿创建后的整段重挂载窗口
+  for (let round = 0; round < 8; round++) {
+    if (round > 0) await sleep(2000);
+    for (const doc of docsOf()) {
+      const ed = doc.querySelector(".cm-editor");
+      const content = ed ? ed.querySelector(".cm-content") : null;
+      if (!ed || !content) continue;
+      // 幂等：已含目标内容（此前路径写入且未被清）→ 直接成功
+      if (probe && norm(content.textContent || "").includes(probe)) {
+        return { ok: true, method: "mw-cm6", message: "正文已确认写入掘金编辑器（CodeMirror，字数 " + (content.textContent || "").length + "）" };
+      }
+      // 方式 1：CodeMirror 6 官方 API（dom.cmView.view.dispatch 整文档替换）
+      try {
+        const v = ed.cmView && (ed.cmView.view || ed.cmView);
+        if (v && v.state && v.state.doc && typeof v.dispatch === "function") {
+          v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: md } });
+          await sleep(800);
+          const len = v.state.doc.length;
+          if (len >= okLen) {
+            return { ok: true, method: "mw-cm6", message: "正文已用 CodeMirror 官方 API 写入掘金编辑器（" + len + " 字，Markdown 语法保留）" };
+          }
+          notes.push("dispatch后doc=" + len);
+        } else {
+          notes.push("cmView缺失");
+        }
+      } catch (e) {
+        notes.push("dispatch异常:" + String((e && e.message) || e).slice(0, 80));
+      }
+      // 方式 2：主世界 focus + Selection 全选 + execCommand insertText（同文档 API）
+      try {
+        content.focus();
+        const sel = doc.getSelection();
+        const rg = doc.createRange();
+        rg.selectNodeContents(content);
+        sel.removeAllRanges();
+        sel.addRange(rg);
+        doc.execCommand("insertText", false, md);
+        await sleep(1200);
+        if ((content.textContent || "").length >= okLen) {
+          return { ok: true, method: "mw-execcommand", message: "正文已用主世界 insertText 写入掘金编辑器" };
+        }
+        notes.push("insertText后=" + (content.textContent || "").length);
+      } catch (e) {
+        notes.push("insertText异常:" + String((e && e.message) || e).slice(0, 80));
+      }
+    }
+  }
+  return { ok: false, message: "主世界 CM6 写入未生效：" + notes.slice(-3).join("；") };
+}
+
+const MW_FILLERS = { toutiao: mwFillToutiao, baijiahao: mwFillBaijiahao, juejin: mwFillJuejin };
 
 // ---------- CDP 真实键入标题（头条专属兜底） ----------
 // 头条标题 textarea 对 JS 赋值不响应，document.execCommand 在表单域上
@@ -1272,7 +1351,7 @@ const CDPF_VERIFY_EXPR = `(function(){
   return { maxLen: out, where: where, list: list, iframes: ifr };
 })()`;
 
-async function cdpVerifyFilled(tabId, minLen) {
+async function cdpVerifyFilled(tabId, minLen, quiet) {
   const mainTarget = { tabId };
   const held = [];
   let lastEvalErr = "";
@@ -1364,7 +1443,8 @@ async function cdpVerifyFilled(tabId, minLen) {
       if (best && (!observed || best.maxLen > observed.maxLen)) observed = best;
       if (best && best.maxLen >= minLen) {
         await clearAll();
-        await showOk("填充成功：此前失败提示是编辑器重挂载期间的误报，内容已确认写入（字数 " + best.maxLen + "）");
+        // quiet=true（假成功复查用）：不弹「此前失败提示是误报」——该场景没有失败提示
+        if (!quiet) await showOk("填充成功：此前失败提示是编辑器重挂载期间的误报，内容已确认写入（字数 " + best.maxLen + "）");
         return best;
       }
     }
@@ -1415,6 +1495,22 @@ async function publishToPlatform(platformId, payload) {
         .catch(() => {});
       const mw = await fillInMainWorld(tab.id, MW_FILLERS[platformId], payload);
       if (mw) r = mw;
+    }
+    // v0.9.3 掘金「假成功」复查（实测截图：保存成功但正文空白）：内容脚本/
+    // 主世界判定成功后，编辑器仍可能在盯梢窗口之外重挂载清空——成功判定会
+    // 跳过全部后续兜底，空白就漏网了。等 3 秒跨 frame 复查内容还在才放行，
+    // 不在则降级为失败，落入下面的 CDP 逐框 + 终判验证兜底
+    if (platformId === "juejin" && r && r.ok) {
+      const minLen = Math.min(50, Math.max(20, Math.floor(String((payload && payload.markdown) || "").length / 4)));
+      await new Promise((res) => setTimeout(res, 3000));
+      const v = await cdpVerifyFilled(tab.id, minLen, true);
+      if (!(v && v.maxLen >= minLen)) {
+        r = {
+          ok: false,
+          method: "clipboard",
+          message: (r.message || "已判定成功") + "｜成功判定 3 秒后复查内容不在编辑器中（重挂载清空），自动重试",
+        };
+      }
     }
     // v0.8.0 CSDN/百家号终极兜底：编辑器在跨域 iframe 或对合成事件免疫的
     // 主世界 contenteditable 里，ISOLATED 内容脚本与主世界 MW 兜底都可能
