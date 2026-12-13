@@ -1641,13 +1641,34 @@
           try {
             clickByText(["添加音乐"]);
             await sleep(3000);
-            // 音乐面板里选第一首「使用」按钮（严格匹配文案，避免误点）
+            // 部分版本需要先点选一首曲目才出现「使用」按钮
+            const songRow = await waitFor(() => {
+              const items = Array.from(
+                document.querySelectorAll(
+                  '[class*="music"] li, [class*="music"] [class*="item"], [class*="music-list"] > div'
+                )
+              ).filter((el) => {
+                const r = el.getBoundingClientRect();
+                return (
+                  r.height > 30 &&
+                  r.width > 200 &&
+                  (el.textContent || "").trim().length > 4 &&
+                  (el.textContent || "").trim().length < 120
+                );
+              });
+              return items[0] || null;
+            }, 5000);
+            if (songRow) {
+              songRow.click();
+              await sleep(1500);
+              overlayLog("已选择第一首曲目");
+            }
             const useBtn = await waitFor(() => {
               const btns = Array.from(
                 document.querySelectorAll("button, a, div, span")
               ).filter(
                 (el) =>
-                  /^使用$|^使用此音乐$|^添加$/.test((el.textContent || "").trim()) &&
+                  /^使用$|^使用此音乐$|^使用这首$/.test((el.textContent || "").trim()) &&
                   el.getBoundingClientRect().height > 10 &&
                   el.getBoundingClientRect().width > 20
               );
@@ -1657,7 +1678,7 @@
               useBtn.click();
               await sleep(2000);
               musicOk = true;
-              overlayLog("背景音乐已从抖音音乐库添加（第一首）");
+              overlayLog("背景音乐已从抖音音乐库添加");
             } else {
               overlayLog("未找到音乐面板的使用按钮，需手动添加音乐");
             }

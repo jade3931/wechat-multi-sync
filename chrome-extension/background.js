@@ -385,24 +385,23 @@ const DY_DESC_EL =
 async function cdpFixDouyinDesc(tabId, caption) {
   const target = { tabId };
   let attached = false;
-  const evalJs = async (expr) => {
-    const res = await chrome.debugger.sendCommand(target, "Runtime.evaluate", {
-      expression: expr,
-      returnByValue: true,
-      awaitPromise: true,
-    });
-    return res && res.result ? res.result.value : null;
-  };
-  const descLen = () =>
-    evalJs(
-      `(() => { const el = ${DY_DESC_EL}; if (!el) return -1; return ((el.textContent || el.value || "") + "").replace(/\\s+/g, "").length; })()`
-    );
-  try {
-    await chrome.debugger.attach(target, "1.3");
-    attached = true;
+  // 对某个调试目标执行一轮「检测长度 → 超限则选区+真实键入替换」
+  const tryFix = async (evalTarget) => {
+    const evalJs = async (expr) => {
+      const res = await chrome.debugger.sendCommand(evalTarget, "Runtime.evaluate", {
+        expression: expr,
+        returnByValue: true,
+        awaitPromise: true,
+      });
+      return res && res.result ? res.result.value : null;
+    };
+    const descLen = () =>
+      evalJs(
+        `(() => { const el = ${DY_DESC_EL}; if (!el) return -1; return ((el.textContent || el.value || "") + "").replace(/\\s+/g, "").length; })()`
+      );
     const len = await descLen();
-    if (len < 0) return { ok: false, reason: "未找到描述框" };
-    if (len <= 620) return { ok: true, reason: "描述正常（" + len + " 字），无需修复" };
+    if (len < 0) return { found: false };
+    if (len <= 620) return { found: true, fixed: true, note: "描述正常（" + len + " 字）" };
     const focused = await evalJs(`(() => {
       const el = ${DY_DESC_EL};
       if (!el) return false;
@@ -414,17 +413,48 @@ async function cdpFixDouyinDesc(tabId, caption) {
       sel.addRange(range);
       return true;
     })()`);
-    if (!focused) return { ok: false, reason: "无法选中描述框" };
+    if (!focused) return { found: true, fixed: false, note: "无法选中描述框" };
     await new Promise((r) => setTimeout(r, 300));
-    await chrome.debugger.sendCommand(target, "Input.insertText", {
+    await chrome.debugger.sendCommand(evalTarget, "Input.insertText", {
       text: String(caption || "").slice(0, 600),
     });
     await new Promise((r) => setTimeout(r, 800));
     const len2 = await descLen();
     return {
-      ok: len2 > 0 && len2 <= 650,
-      reason: `描述被AI改写（${len} 字），CDP 修复后 ${len2} 字`,
+      found: true,
+      fixed: len2 > 0 && len2 <= 650,
+      note: `描述被AI改写（${len} 字），CDP 修复后 ${len2} 字`,
     };
+  };
+  try {
+    await chrome.debugger.attach(target, "1.3");
+    attached = true;
+    let out = await tryFix(target);
+    // 主文档找不到（或修复无效）时，尝试页内 iframe 目标——抖音编辑器可能藏在 iframe 里
+    if (!out.found || (!out.fixed && out.note && out.note.includes("AI改写"))) {
+      try {
+        const t = await chrome.debugger.sendCommand(target, "Target.getTargets", {});
+        const frames = (t.targetInfos || []).filter(
+          (ti) => ti.type === "iframe" && /douyin\.com/.test(ti.url || "")
+        );
+        for (const f of frames) {
+          const ft = { targetId: f.targetId };
+          try {
+            await chrome.debugger.attach(ft, "1.3");
+            try {
+              const r2 = await tryFix(ft);
+              if (r2.found) {
+                out = r2;
+                if (r2.fixed) break;
+              }
+            } finally {
+              try { await chrome.debugger.detach(ft); } catch (e) {}
+            }
+          } catch (e) {}
+        }
+      } catch (e) {}
+    }
+    return { ok: !!out.fixed, reason: out.note || "未找到描述框" };
   } catch (e) {
     return { ok: false, reason: "CDP 修复异常：" + e.message };
   } finally {
