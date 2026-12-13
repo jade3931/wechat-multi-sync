@@ -529,10 +529,50 @@ async function handlePublish(payload, platformIds) {
   chrome.runtime.sendMessage({ type: "publishDone", results }).catch(() => {});
 }
 
+// ---------- Offscreen 离屏文档：视频合成引擎 ----------
+// 扩展页面豁免浏览器自动播放策略，AudioContext 可无手势运行——
+// 背景音乐合成、画面绘制、MediaRecorder 全部在离屏文档中执行
+const OFFSCREEN_URL = "offscreen-video.html";
+
+async function ensureOffscreen() {
+  const ctxs = await chrome.runtime.getContexts({
+    contextTypes: ["OFFSCREEN_DOCUMENT"],
+    documentUrls: [chrome.runtime.getURL(OFFSCREEN_URL)],
+  });
+  if (ctxs && ctxs.length) return;
+  await chrome.offscreen.createDocument({
+    url: OFFSCREEN_URL,
+    reasons: ["AUDIO_PLAYBACK"],
+    justification: "合成抖音短视频背景音乐（扩展页面豁免自动播放策略）",
+  });
+}
+
+function recordVideoOffscreen(images, secPerImage) {
+  return new Promise(async (resolve) => {
+    try {
+      await ensureOffscreen();
+      chrome.runtime.sendMessage({ type: "record-video", images, secPerImage }, (r) => {
+        void chrome.runtime.lastError;
+        resolve(r || { ok: false, error: "离屏文档无响应" });
+      });
+    } catch (e) {
+      resolve({ ok: false, error: e.message });
+    }
+  });
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === "publish") {
     handlePublish(msg.payload, msg.platforms);
     sendResponse({ started: true });
+  }
+  if (msg.type === "record-video-request") {
+    recordVideoOffscreen(msg.images, msg.secPerImage).then((r) => sendResponse(r));
+    return true; // 异步响应
+  }
+  if (msg.type === "close-offscreen") {
+    chrome.offscreen.closeDocument().catch(() => {});
+    sendResponse({ ok: true });
   }
   return false;
 });

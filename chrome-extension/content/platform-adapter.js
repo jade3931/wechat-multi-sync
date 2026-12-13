@@ -625,279 +625,6 @@
 
   // 图片序列 → 短视频（webm）：每图约 2.5 秒，带淡入淡出。返回 dataURL
   // 注意：需要页签在前台（background 对抖音页签 active:true），否则定时器被节流
-  // 纯 PCM 合成轻音乐 BGM（WebCodecs MediaStreamTrackGenerator + AudioData）：
-  // 不经过 AudioContext，因此不受浏览器自动播放策略限制——扩展开的页签
-  // 没有用户手势也能全自动出声。C→G→Am→F 琶音 + 低八度衬底，音量 0.12 很轻
-  // 注意：必须用 48000Hz——MediaRecorder 的 Opus 编码器固定 48k，44.1k 会经
-  // 重采样产生损坏的 Opus 包（ffprobe 实测 "Error parsing Opus packet header"，
-  // 抖音也因此拒收）。音乐数据写完后持续补写静音，保证音轨与画面等长、
-  // track 在整个录制期间保持 live（提前 close 会破坏 webm 封装）
-  function createBgmStream(durationSec) {
-    try {
-      if (
-        typeof MediaStreamTrackGenerator === "undefined" ||
-        typeof AudioData === "undefined"
-      ) {
-        overlayLog("BGM：环境不支持 MediaStreamTrackGenerator，本次无声");
-        return null;
-      }
-      const SR = 48000;
-      const gen = new MediaStreamTrackGenerator({ kind: "audio" });
-      const writer = gen.writable.getWriter();
-      const chords = [
-        [261.63, 329.63, 392.0], // C
-        [196.0, 246.94, 293.66], // G
-        [220.0, 261.63, 329.63], // Am
-        [174.61, 220.0, 261.63], // F
-      ];
-      const beat = 0.5; // 每拍 0.5 秒
-      const totalFrames = Math.ceil(durationSec * SR);
-      const GAIN = 0.12;
-      let framePos = 0;
-      let stopped = false;
-      // 直接手写样本：每拍一个琶音音符（指数衰减）+ 低八度持续衬底
-      const genChunk = (start, n) => {
-        const data = new Float32Array(n);
-        for (let i = 0; i < n; i++) {
-          const t = (start + i) / SR;
-          const bi = Math.floor(t / beat);
-          const nt = t - bi * beat;
-          const chord = chords[bi % chords.length];
-          const f = chord[bi % 3];
-          const env = Math.exp(-nt * 6);
-          data[i] =
-            GAIN *
-            (Math.sin(2 * Math.PI * f * nt) * env * 0.6 +
-              Math.sin(2 * Math.PI * (f / 2) * nt) * 0.4);
-        }
-        return data;
-      };
-      // 按实时节奏推进写入（略快于实时 ~15%，防 MediaRecorder 侧欠载）；
-      // 音乐段写完后持续补写静音直到 stop()，保证音轨不提前结束
-      const feed = async () => {
-        const CHUNK = 4096;
-        while (!stopped) {
-          const isMusic = framePos < totalFrames;
-          const frames = isMusic ? Math.min(CHUNK, totalFrames - framePos) : CHUNK;
-          const ad = new AudioData({
-            format: "f32-planar",
-            sampleRate: SR,
-            numberOfFrames: frames,
-            numberOfChannels: 1,
-            timestamp: Math.round((framePos / SR) * 1e6),
-            data: isMusic ? genChunk(framePos, frames) : new Float32Array(frames),
-          });
-          await writer.write(ad);
-          framePos += frames;
-          await sleep((frames / SR) * 1000 * 0.85);
-        }
-      };
-      feed().catch(() => {});
-      return {
-        track: gen,
-        stop: () => {
-          stopped = true;
-          try { gen.stop(); } catch (e) {}
-        },
-      };
-    } catch (e) {
-      overlayLog("BGM 合成初始化失败：" + e.message);
-      return null;
-    }
-  }
-
-  async function imagesToVideo(dataUrls, secPerImage = 2.5, allowBgm = false) {
-    if (typeof MediaRecorder === "undefined") {
-      overlayLog("视频合成：环境不支持 MediaRecorder");
-      return null;
-    }
-    const imgs = [];
-    for (const d of (dataUrls || []).slice(0, 10)) {
-      try {
-        imgs.push(
-          await new Promise((res, rej) => {
-            const im = new Image();
-            im.onload = () => res(im);
-            im.onerror = rej;
-            im.src = d;
-          })
-        );
-      } catch (e) { /* 跳过加载失败图片 */ }
-    }
-    if (imgs.length < 1) return null;
-
-    const W = 1080, H = 1440;
-    const canvas = document.createElement("canvas");
-    canvas.width = W;
-    canvas.height = H;
-    const ctx = canvas.getContext("2d");
-    const drawCover = (img, alpha = 1) => {
-      const r = Math.max(W / img.width, H / img.height);
-      const w = img.width * r, h = img.height * r;
-      ctx.save();
-      ctx.globalAlpha = 1;
-      ctx.fillStyle = "#000";
-      ctx.fillRect(0, 0, W, H);
-      ctx.globalAlpha = alpha;
-      ctx.drawImage(img, (W - w) / 2, (H - h) / 2, w, h);
-      ctx.restore();
-    };
-    drawCover(imgs[0], 1);
-
-    // 心跳保活：录制耗时较长，定期发消息防止 MV3 Service Worker 被挂起
-    //（SW 一旦挂起，填充流程会静默中断——表现为「打开页面没反应」）
-    const hb = setInterval(() => {
-      try { chrome.runtime.sendMessage({ type: "ping" }).catch(() => {}); } catch (e) {}
-    }, 15000);
-
-    const drawSequence = async () => {
-      const hold = (ms) => new Promise((r) => setTimeout(r, ms));
-      for (let i = 0; i < imgs.length; i++) {
-        const seg = secPerImage * 1000;
-        for (let t = 1; t <= 6; t++) { // 淡入
-          drawCover(imgs[i], t / 6);
-          await hold((seg * 0.15) / 6);
-        }
-        await hold(seg * 0.7); // 静置
-        if (i < imgs.length - 1) {
-          for (let t = 1; t <= 6; t++) { // 交叉淡出
-            drawCover(imgs[i], 1);
-            ctx.globalAlpha = t / 6;
-            const nx = imgs[i + 1];
-            const r = Math.max(W / nx.width, H / nx.height);
-            ctx.drawImage(nx, (W - nx.width * r) / 2, (H - nx.height * r) / 2, nx.width * r, nx.height * r);
-            ctx.globalAlpha = 1;
-            await hold((seg * 0.15) / 6);
-          }
-        } else {
-          await hold(seg * 0.15);
-        }
-      }
-    };
-
-    // 录制一轮：withAudio=true 时混入合成 BGM。任何一步失败都会把原因
-    // 写进诊断浮层，便于远程定位
-    const recordOnce = async (withAudio) => {
-      const stream = canvas.captureStream(30);
-      let bgm = null;
-      if (withAudio) {
-        try {
-          bgm = createBgmStream(imgs.length * secPerImage + 1);
-          if (bgm && bgm.track && bgm.track.readyState === "live") {
-            stream.addTrack(bgm.track);
-          } else {
-            bgm = null;
-          }
-        } catch (e) {
-          overlayLog("BGM 合成失败（降级无音轨）：" + e.message);
-          bgm = null;
-        }
-      }
-      const mimes = withAudio
-        ? ["video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus", "video/webm"]
-        : ["video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm"];
-      let rec = null;
-      let usedMime = null;
-      for (const m of mimes) {
-        try {
-          if (!MediaRecorder.isTypeSupported(m)) continue;
-          rec = new MediaRecorder(stream, { mimeType: m, videoBitsPerSecond: 4000000 });
-          usedMime = m;
-          break;
-        } catch (e) {
-          overlayLog("MediaRecorder(" + m + ") 创建失败：" + e.message);
-        }
-      }
-      if (!rec) {
-        overlayLog("无可用的 MediaRecorder 编码（音轨=" + withAudio + "）");
-        return null;
-      }
-      overlayLog("录制开始：mime=" + usedMime + " 音轨=" + withAudio + " 帧数=" + imgs.length);
-      const chunks = [];
-      let recErr = null;
-      rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
-      rec.onerror = (e) => { recErr = (e.error && e.error.message) || "recorder error"; };
-      const stopped = new Promise((res) => { rec.onstop = res; });
-      rec.start(1000);
-      try {
-        await drawSequence();
-      } catch (e) {
-        overlayLog("画面渲染异常：" + e.message);
-        try { rec.stop(); } catch (e2) {}
-        if (bgm) bgm.stop();
-        return null;
-      }
-      rec.stop();
-      await stopped;
-      if (bgm) bgm.stop();
-      if (recErr) overlayLog("录制器报错：" + recErr);
-      const blob = new Blob(chunks, { type: "video/webm" });
-      overlayLog("录制结束：blob=" + Math.round(blob.size / 1024) + "KB 分片=" + chunks.length);
-      if (blob.size < 10000) return null; // 录制异常
-      const dataUrl = await new Promise((res) => {
-        const fr = new FileReader();
-        fr.onload = () => res(fr.result);
-        fr.readAsDataURL(blob);
-      });
-      return { dataUrl, blob };
-    };
-
-    // 带音轨录制后在页面内解码自检：MediaRecorder 偶发产生损坏的 Opus 流
-    //（抖音会因此拒收整个视频，页面上传区变回空白）。校验失败自动降级
-    // 无声重录，保证上传出去的文件一定有效
-    const validateBlob = async (blob) => {
-      try {
-        const AC = window.AudioContext || window.webkitAudioContext;
-        if (!AC) return true; // 无法验证的环境放行
-        const ac = new AC();
-        try {
-          await ac.decodeAudioData(await blob.arrayBuffer());
-          return true;
-        } catch (e) {
-          overlayLog("音频解码校验失败：" + e.message);
-          return false;
-        } finally {
-          try { ac.close(); } catch (e2) {}
-        }
-      } catch (e) {
-        return true;
-      }
-    };
-
-    let result = await recordOnce(true);
-    if (result) {
-      const audioOk = await validateBlob(result.blob);
-      if (!audioOk) {
-        overlayLog("带音轨录制产出损坏（自动重录无声版）...");
-        result = null;
-      }
-    }
-    if (!result) {
-      result = await recordOnce(false);
-    }
-    clearInterval(hb);
-    if (!result) {
-      overlayLog("视频合成彻底失败，走图文降级");
-      return null;
-    }
-    // 自动下载一份到本地（~/Downloads）供发布前试播：用 blob URL（大文件下
-    // dataURL 下载会静默失败），下载完立即释放
-    try {
-      const a = document.createElement("a");
-      const objUrl = URL.createObjectURL(result.blob);
-      a.href = objUrl;
-      a.download = "douyin-video-preview-" + Date.now() + ".webm";
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      overlayLog("试播视频已触发下载（douyin-video-preview-xxx.webm）");
-      setTimeout(() => URL.revokeObjectURL(objUrl), 30000);
-    } catch (e) {
-      overlayLog("试播下载失败：" + e.message);
-    }
-    return result.dataUrl;
-  }
-
   // 百家号/头条通用：按 placeholder 定位正文编辑框，绝不误中标题框或右侧 AI 助手面板。
   // 两家的标题都是 contenteditable div，通用 div[contenteditable] 会抢先匹配错元素
   function findBodyEditor(hint, excludeHint) {
@@ -1656,9 +1383,45 @@
 
       let videoDataURL = null;
       try {
-        // BGM 通过 WebCodecs 纯 PCM 合成，不依赖 AudioContext/用户手势，
-        // 全自动出声；环境不支持时 imagesToVideo 内部自动降级无声录制
-        videoDataURL = await imagesToVideo(imgs, 2.5, true);
+        // 视频合成在扩展离屏文档（offscreen）执行：扩展页面豁免自动播放策略，
+        // AudioContext 背景音乐全自动运行。页面内两条方案均已证伪：
+        // 内容脚本 AudioContext 需手势（suspended 0 字节）、
+        // MediaStreamTrackGenerator 产生损坏流（抖音拒收）
+        say("请求后台合成视频（含背景音乐，约 " + Math.round(imgs.length * 2.5) + " 秒）...");
+        const rec = await Promise.race([
+          new Promise((resolve) => {
+            try {
+              chrome.runtime.sendMessage(
+                { type: "record-video-request", images: imgs, secPerImage: 2.5 },
+                (r) => {
+                  void chrome.runtime.lastError;
+                  resolve(r || { ok: false, error: "后台合成无响应" });
+                }
+              );
+            } catch (e) {
+              resolve({ ok: false, error: e.message });
+            }
+          }),
+          sleep(150000).then(() => ({ ok: false, error: "后台合成超时" })),
+        ]);
+        if (rec && rec.ok && rec.dataUrl) {
+          videoDataURL = rec.dataUrl;
+          overlayLog("离屏视频合成完成");
+          // 自动下载一份到本地（~/Downloads）供发布前试播
+          try {
+            const a = document.createElement("a");
+            a.href = videoDataURL;
+            a.download = "douyin-video-preview-" + Date.now() + ".webm";
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            overlayLog("试播视频已触发下载（douyin-video-preview-xxx.webm，请用 Chrome 打开播放——QuickTime 不支持 VP9 画面）");
+          } catch (e) {
+            overlayLog("试播下载失败：" + e.message);
+          }
+        } else {
+          overlayLog("视频合成失败：" + ((rec && rec.error) || "未知"));
+        }
       } catch (e) {
         overlayLog("视频合成抛错：" + (e && e.stack ? e.stack.split("\n")[0] : e));
       }
@@ -1755,7 +1518,7 @@
 
   // ---------- 运行入口 ----------
   // 适配器版本号：附在每条结果消息里，用于确认页面运行的是哪一版代码
-  const ADAPTER_VERSION = "0.5.9";
+  const ADAPTER_VERSION = "0.6.0";
 
   // 页面内诊断浮层：每步与报错实时显示在页面左上角（黑底绿字），
   // 远程调试时直接读 DOM 即可知道卡在哪一步，不依赖弹窗日志
