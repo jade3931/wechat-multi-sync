@@ -838,21 +838,6 @@
     return picked.join(" ");
   }
 
-  // 抖音文案：与小红书保持一致——短摘要 + 引导语 + 5 个话题，总长 ≤620。
-  // （此前按 950 预算仍出现 1000/1000 超限：抖音对 emoji 等字符的计数与
-  // JS string.length 不一致，索性采用与小红书相同的 620 字标准，留足余量）
-  function buildDouyinCaption(title, plain) {
-    const tags = pickHashtags(title, plain);
-    const guide = "\n\n🎬 完整内容做成了视频/图片，看完记得点赞收藏 👍";
-    const fixed = title.slice(0, 20) + "\n" + guide + "\n" + tags;
-    let summary = plain.slice(0, Math.max(120, 620 - fixed.length));
-    if (plain.length > summary.length) summary = summary.replace(/[，。、；！？\s]+$/, "") + "……";
-    summary = summary.replace(/·\s*/g, "").replace(/：\s*/g, "：").trim();
-
-    const caption = title.slice(0, 20) + "\n" + summary + guide + "\n" + tags;
-    return caption.length > 620 ? caption.slice(0, 615) + "…" : caption;
-  }
-
   // 小红书文案：短摘要（用户反馈 785 字太长 → 控制在 400 字内）+ 引导语 + 5 个话题
   function buildXhsCaption(title, plain) {
     const tags = pickHashtags(title, plain);
@@ -1395,12 +1380,63 @@
     },
 
     // ---------- 抖音：封面 + 全文长图 → 串联成短视频上传；失败降级图文 ----------
+    // 文案与小红书保持同一生成逻辑（用户要求），仅引导语按视频形态微调；
+    // 硬上限 600 字。填充前先清空描述编辑器（防重试叠加导致 1000/1000）
     douyin: async (p) => {
       const plain = mdToPlainText(p.markdown);
       // 画面：设计好的标题封面 + 全文长图（最多 9 页）
       const pages = await generateArticleImages(p.title, plain, 9);
       const imgs = [await generateCoverImage(p.title), ...pages];
-      const caption = buildDouyinCaption(p.title, plain);
+      // 与小红书完全一致（标题 + 摘要 + 引导语 + 5 话题），仅引导语不同
+      const caption = buildXhsCaption(p.title, plain).replace(
+        "📖 完整内容已做成图片，左滑阅读全文 👉",
+        "🎬 完整内容做成了视频，看完记得点赞收藏 👍"
+      );
+      const CAP_LIMIT = 600;
+      const safeCaption =
+        caption.length > CAP_LIMIT ? caption.slice(0, CAP_LIMIT - 1) + "…" : caption;
+
+      // 清空 contenteditable / textarea 描述框，防止多次填充叠加
+      const clearDesc = (el) => {
+        try {
+          if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") {
+            setNativeValue(el, "");
+            return;
+          }
+          el.focus();
+          placeCaret(el);
+          document.execCommand("selectAll", false, null);
+          document.execCommand("delete", false, null);
+        } catch (e) {}
+      };
+      // 填充 + 校验，超限自动重填
+      const fillDesc = async (el) => {
+        for (let i = 0; i < 2; i++) {
+          clearDesc(el);
+          insertPlainText(el, safeCaption) || pasteData(el, null, safeCaption);
+          await sleep(800);
+          const len = ((el.textContent || el.value || "") + "").length;
+          if (len > 30 && len <= CAP_LIMIT + 20) return true;
+        }
+        return false;
+      };
+
+      // 作品名称（input，≤30 字）：标题与小红书一致，用完整文章标题
+      const nameInput = await waitFor(
+        () =>
+          q([
+            'input[placeholder*="作品名"]',
+            'input[placeholder*="名称"]',
+            'textarea[placeholder*="作品名"]',
+          ]),
+        4000
+      );
+      let nameOk = false;
+      if (nameInput) {
+        setNativeValue(nameInput, p.title.slice(0, 30));
+        await sleep(300);
+        nameOk = ((nameInput.value || "") + "").trim().length >= 2;
+      }
 
       // 视频入口（默认页签即「上传视频」）
       clickByText(["上传视频"]);
@@ -1423,20 +1459,18 @@
             () =>
               q([
                 'div[contenteditable="true"][data-placeholder*="描述"]',
+                'div[contenteditable="true"][data-placeholder*="简介"]',
                 ".ql-editor[contenteditable='true']",
                 'textarea[placeholder*="描述"]',
                 'div[contenteditable="true"]',
               ]),
             10000
           );
-          let filled = false;
-          if (desc) {
-            filled = insertPlainText(desc, caption) || pasteData(desc, null, caption);
-          }
+          const filled = desc ? await fillDesc(desc) : false;
           return {
             ok: true,
             method: "douyin-video",
-            message: `短视频已上传（${imgs.length} 个画面串成，约 ${Math.round(imgs.length * 2.5)} 秒，首帧为封面），文案已简化${filled ? "并填充" : ""}，请确认后手动点击发布`,
+            message: `短视频已上传（${imgs.length} 个画面串成，约 ${Math.round(imgs.length * 2.5)} 秒），描述 ${safeCaption.length} 字（≤600 上限）${nameOk ? "、作品名称已填" : ""}${filled ? "并填充完成" : "填充失败请手动粘贴"}，请确认后手动点击发布`,
           };
         }
       }
@@ -1453,34 +1487,32 @@
         uploaded = await uploadImages(fileInput, imgs, 18);
         await sleep(4000);
       }
-      const desc = await waitFor(
+      const desc2 = await waitFor(
         () =>
           q([
             'div[contenteditable="true"][data-placeholder*="描述"]',
+            'div[contenteditable="true"][data-placeholder*="简介"]',
             ".ql-editor[contenteditable='true']",
             'textarea[placeholder*="描述"]',
             'div[contenteditable="true"]',
           ]),
         8000
       );
-      let filled2 = false;
-      if (desc) {
-        filled2 = insertPlainText(desc, caption) || pasteData(desc, null, caption);
-      }
+      const filled2 = desc2 ? await fillDesc(desc2) : false;
       if (uploaded || filled2) {
         return {
           ok: true,
           method: "douyin-graphic",
-          message: `视频生成不可用，已降级图文：上传 ${uploaded} 张图（首图即封面），文案已简化${filled2 ? "填充" : ""}`,
+          message: `已降级图文：上传 ${uploaded} 张图（首图即封面），描述 ${safeCaption.length} 字（≤600 上限）${nameOk ? "、作品名称已填" : ""}${filled2 ? "填充完成" : "填充失败请手动粘贴"}`,
         };
       }
-      return clipboardFallback(caption, null, "未能进入抖音发布页，文案已复制，请手动操作");
+      return clipboardFallback(safeCaption, null, "未能进入抖音发布页，文案已复制，请手动操作");
     },
   };
 
   // ---------- 运行入口 ----------
   // 适配器版本号：附在每条结果消息里，用于确认页面运行的是哪一版代码
-  const ADAPTER_VERSION = "0.4.9";
+  const ADAPTER_VERSION = "0.5.0";
 
   async function runFill(platformId, payload, retries, phase) {
     retries = retries || 3;
