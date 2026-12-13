@@ -7,7 +7,7 @@
   window.WMS_PLATFORMS = window.WMS_PLATFORMS || {};
   window.WMS_PLATFORMS["juejin"] = {
     id: "juejin",
-    version: "1.4.0",
+    version: "1.5.0",
     fill: function (p, phase) {
       return (async function (p, phase) {
         with (window.WMS || {}) {
@@ -52,6 +52,17 @@
         // 策略：多轮填充（每轮重新定位）+ 成功后盯梢 6 秒被清则重灌
         // + 终判重找当前真实编辑器按字数判成功
         const minOk = Math.min(50, Math.max(20, Math.floor((p.markdown || "").length / 4)));
+        // v0.9.1 内容匹配判定（实测重复内容 + 误报失败的共同根源是「字数判定」）：
+        // 去空白后比对目标片段——旧内容残留时字数达标但内容不符、重挂载间隙
+        // 读旧元素字数恒 0，字数判定两头都会错；内容匹配两头都对
+        const norm = (s) => String(s || "").replace(/\s+/g, "");
+        const probe = norm(p.markdown).slice(0, 40);
+        const textOf = (e) => (e.tagName === "TEXTAREA" || e.tagName === "INPUT" ? e.value : e.textContent);
+        const hasContent = (ed) => {
+          if (!ed) return false;
+          const t = norm(textOf(ed));
+          return t.length >= 20 && (!probe || t.includes(probe));
+        };
         let m = null;
         for (let round = 0; round < 4 && !m; round++) {
           if (round > 0) {
@@ -60,14 +71,18 @@
           }
           const cur = findEd();
           if (!cur) continue; // 重挂载间隙：等下一轮，绝不用失效元素
+          // v0.9.1 幂等：当前编辑器已含目标内容（上一写入方/草稿自动保存带回）→ 不再写
+          if (hasContent(cur)) {
+            m = "already";
+            break;
+          }
           m = await fillCodeEditor(cur, p.markdown, sels);
           if (!m) m = await cdpFillEditor(p.markdown, sels);
           if (m) {
             for (let i = 0; i < 6; i++) {
               await sleep(1000);
               const again = findEd();
-              const len = again ? ((again.textContent || again.value || "") + "").length : 0;
-              if (len < 20) {
+              if (!hasContent(again)) {
                 say("掘金：检测到编辑器重挂载清空内容，自动重灌...");
                 m = null;
                 break;
@@ -75,13 +90,10 @@
             }
           }
         }
-        // v0.8.2 终判：重挂载 + 草稿自动保存会把已键入的内容带回新编辑器——
-        // 只要「当前真实编辑器」字数达标就算成功（此前按旧元素校验字数 0
-        // 误报失败，造成「填充成功还报错」）
+        // v0.8.2 终判（v0.9.1 改内容匹配）：重挂载 + 草稿自动保存会把已键入
+        // 的内容带回新编辑器——当前真实编辑器含目标内容即成功
         if (!m) {
-          const fin = findEd();
-          const finLen = fin ? ((fin.textContent || fin.value || "") + "").length : 0;
-          if (finLen >= minOk) m = "remount-restored";
+          if (hasContent(findEd())) m = "remount-restored";
         }
         // 标题同样可能因重挂载被清：填充结束后复查，空了就重写
         const titleEl2 = q(['textarea[placeholder*="标题"]', ".title-input textarea", 'input[placeholder*="标题"]']);

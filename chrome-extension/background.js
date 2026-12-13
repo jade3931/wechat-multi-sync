@@ -925,7 +925,8 @@ const cdpfFocusExpr = (i) => `(function(){
       var s = d.getSelection();
       var rg = d.createRange();
       rg.selectNodeContents(e);
-      rg.collapse(false);
+      // v0.9.1：不 collapse——全选现有内容，insertText 替换选区
+      //（此前 collapse 到末尾=追加写入，编辑器有残留时必然重复）
       s.removeAllRanges();
       s.addRange(rg);
     }
@@ -959,6 +960,33 @@ const cdpfLenExpr = (i) => `(function(){
   return ((e.value !== undefined ? e.value : e.textContent) || "").length;
 })()`;
 
+// v0.9.1 幂等预检：候选元素内容（去空白后）已含目标片段 → 已写过
+const cdpfContainsExpr = (i, snippet) => `(function(){
+  var list = [];
+  function collect(doc, depth) {
+    if (!doc || depth > 4) return;
+    try {
+      var es = doc.querySelectorAll("textarea, [contenteditable]:not([contenteditable=false])");
+      for (var k = 0; k < es.length; k++) {
+        var e = es[k];
+        var r = e.getBoundingClientRect();
+        var isField = e.tagName === "TEXTAREA" || e.tagName === "INPUT";
+        // 与 CDPF_SNAP 完全一致的过滤条件，保证索引对齐
+        if (!(r.width > 100 && r.height > (isField ? 20 : 24))) continue;
+        list.push(e);
+      }
+      var fs = doc.querySelectorAll("iframe");
+      for (var j = 0; j < fs.length; j++) {
+        try { if (fs[j].contentDocument) collect(fs[j].contentDocument, depth + 1); } catch (e2) {}
+      }
+    } catch (e3) {}
+  }
+  collect(document, 0);
+  var e = list[${i}];
+  if (!e) return false;
+  var t = ((e.value !== undefined ? e.value : e.textContent) || "").replace(/\\s+/g, "");
+  return t.indexOf(${JSON.stringify(snippet)}) !== -1;
+})()`;
 async function cdpFillFrames(tabId, kind, payload) {
   const mainTarget = { tabId };
   const held = []; // 本流程 attach 的目标，finally 统一释放
@@ -1029,8 +1057,15 @@ async function cdpFillFrames(tabId, kind, payload) {
       })()`);
     } catch (e) {}
   };
-  // 单框填充：focus → 全选 → Input.insertText → 字数校验
+  // 单框填充：幂等预检 → focus 全选 → Input.insertText 替换 → 字数校验
   const fillOne = async (tgt, i, text, minOk) => {
+    // v0.9.1 幂等：已含目标内容 → 跳过写入直接判成功（重挂载 + 多级兜底
+    // 时序下多个写入方会各写一次造成内容重复，实测截图内容翻倍）
+    const probe = String(text || "").replace(/\s+/g, "").slice(0, 40);
+    if (probe && (await evalOn(tgt, cdpfContainsExpr(i, probe)))) {
+      const len0 = await evalOn(tgt, cdpfLenExpr(i));
+      return { ok: typeof len0 === "number" && len0 >= minOk, len: len0, skipped: true };
+    }
     if (!(await evalOn(tgt, cdpfFocusExpr(i)))) return { ok: false, why: "元素已消失" };
     await selectAll(tgt);
     await chrome.debugger.sendCommand(tgt, "Input.insertText", { text: String(text || "") });
@@ -1236,7 +1271,12 @@ async function cdpVerifyFilled(tabId, minLen) {
         lastEvalErr = String((ed.exception && ed.exception.description) || ed.text || "表达式异常").slice(0, 150);
         return null;
       }
-      return res && res.result ? res.result.value : null;
+      // v0.9.1：无返回值也自报——不再静默变 null 导致诊断只剩「不可用」
+      if (!res || !res.result || res.result.value === undefined) {
+        if (!lastEvalErr) lastEvalErr = "表达式无返回值（result.type=" + (res && res.result ? res.result.type : "无result") + "）";
+        return null;
+      }
+      return res.result.value;
     } catch (e) {
       lastEvalErr = String((e && e.message) || e).slice(0, 150);
       return null;

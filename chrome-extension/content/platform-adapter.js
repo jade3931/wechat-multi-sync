@@ -322,7 +322,8 @@
           if (sel) {
             const rg = d.createRange();
             rg.selectNodeContents(el);
-            rg.collapse(false);
+            // v0.9.1：不 collapse——全选现有内容，CDP insertText 会替换选区
+            //（此前 collapse 到末尾=追加写入，编辑器有残留时必然重复）
             sel.removeAllRanges();
             sel.addRange(rg);
           }
@@ -403,14 +404,28 @@
         return "value";
       }
       const edoc = el.ownerDocument || document;
-      // 清掉上次残留，避免重复粘贴（用元素所属文档的 execCommand）
+      // v0.9.1 幂等守卫（实测重复内容根因）：编辑器已含目标内容（上一路径/
+      // 上一轮写入的残留）→ 跳过写入直接判成功。重挂载 + 多级兜底时序下，
+      // 多个写入方会各写一次造成重复，此守卫一次性封死
+      const norm = (s) => String(s || "").replace(/\s+/g, "");
+      const textOf = (e) =>
+        e.tagName === "TEXTAREA" || e.tagName === "INPUT" ? e.value : e.textContent;
+      const probe = norm(text).slice(0, 40);
+      if (probe && norm(textOf(el)).includes(probe)) return "already";
+      // 清掉上次残留：显式 Range 选中元素内容再 delete（execCommand selectAll
+      // 在 iframe 里选的是整个文档，CM6 不理会——实测清空失败→再写→重复）
       if (len(el) > 0) {
         try {
           el.focus();
-          edoc.execCommand("selectAll", false, null);
+          const s = edoc.getSelection();
+          const rg = edoc.createRange();
+          rg.selectNodeContents(el);
+          s.removeAllRanges();
+          s.addRange(rg);
           edoc.execCommand("delete", false, null);
         } catch (e) {}
         await sleep(300);
+        if (len(el) > 0 && norm(textOf(el)).includes(probe)) return "already"; // 清不掉但内容就是目标 → 已填过
       }
       // 方式 1：合成 paste 事件（先点击聚焦，CM6 需要焦点才响应）
       try { el.click(); } catch (e) {}
@@ -1101,7 +1116,7 @@
 
   // ---------- 运行入口 ----------
   // 适配器版本号：附在每条结果消息里，用于确认页面运行的是哪一版代码
-  const ADAPTER_VERSION = "0.9.0";
+  const ADAPTER_VERSION = "0.9.1";
 
   // 页面内诊断日志：应用户要求不再在页面上显示打印框，仅输出到控制台
   // （F12 → Console 可看完整日志；后台声明阶段会用 CDP Runtime.consoleAPICalled 同步）

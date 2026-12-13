@@ -230,6 +230,15 @@ for (const id of registered) {
     ok("publishToPlatform 已接终判验证（掘金/CSDN 重挂载误报防护）");
   else bad("publishToPlatform 未接 cdpVerifyFilled", "重挂载期间会误报「填充失败」（内容其实已写入）");
 
+  // v0.9.1 幂等防重复防回归：写入前先查「已含目标内容」就跳过，各写入方
+  // 不再互相追加（实测重复内容根因）
+  if (/cdpfContainsExpr\b/.test(bgSrc) && /skipped: true/.test(bgSrc))
+    ok("CDP fillOne 已接幂等预检（含目标内容则跳过写入）");
+  else bad("CDP fillOne 缺幂等预检", "重试/多级兜底会重复写入（内容翻倍）");
+  if (/includes\(probe\)\) return "already"/.test(adapterSrc))
+    ok("fillCodeEditor 已接幂等守卫（已含目标内容不再写入）");
+  else bad("fillCodeEditor 缺幂等守卫", "编辑器残留内容时再写入会重复");
+
   console.log("");
   if (failures === 0) {
     console.log("全部通过 ✓ (" + (registered.length + 1) + " 项分发 + " + platformFiles.length + " 个模块审计)");
