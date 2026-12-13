@@ -87,9 +87,21 @@ function waitForTab(tabId, timeoutMs) {
 }
 
 async function injectAdapter(tabId) {
+  // MVC 分离：先注入各平台适配模块（注册进 window.WMS_PLATFORMS 对象表），
+  // 最后注入核心引擎 platform-adapter.js（定义 window.WMS 公共工具库并查表分发）
   await chrome.scripting.executeScript({
     target: { tabId, allFrames: true }, // 编辑器可能渲染在 iframe 里
-    files: ["content/platform-adapter.js"],
+    files: [
+      "content/platforms/csdn.js",
+      "content/platforms/juejin.js",
+      "content/platforms/jianshu.js",
+      "content/platforms/zhihu.js",
+      "content/platforms/toutiao.js",
+      "content/platforms/baijiahao.js",
+      "content/platforms/xiaohongshu.js",
+      "content/platforms/douyin.js",
+      "content/platform-adapter.js",
+    ],
     world: "ISOLATED",
   });
 }
