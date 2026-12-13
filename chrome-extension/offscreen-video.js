@@ -166,9 +166,25 @@ async function recordVideo(dataUrls, secPerImage) {
         bgm = null;
       }
     }
+    // 优先 MP4（H.264+AAC）：QuickTime 可直接播放、抖音兼容性最好；
+    // 环境不支持 MP4 编码时退回 WebM（VP9/Opus）
     const mimes = withAudio
-      ? ["video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus", "video/webm"]
-      : ["video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm"];
+      ? [
+          'video/mp4;codecs="avc1.42E01E,mp4a.40.2"',
+          'video/mp4;codecs="avc1.4D401F,mp4a.40.2"',
+          "video/mp4",
+          "video/webm;codecs=vp9,opus",
+          "video/webm;codecs=vp8,opus",
+          "video/webm",
+        ]
+      : [
+          'video/mp4;codecs="avc1.42E01E"',
+          'video/mp4;codecs="avc1.4D401F"',
+          "video/mp4",
+          "video/webm;codecs=vp9",
+          "video/webm;codecs=vp8",
+          "video/webm",
+        ];
     let rec = null;
     let usedMime = null;
     for (const m of mimes) {
@@ -204,15 +220,16 @@ async function recordVideo(dataUrls, secPerImage) {
     await stopped;
     if (bgm) bgm.stop();
     if (recErr) log("录制器报错：" + recErr);
-    const blob = new Blob(chunks, { type: "video/webm" });
-    log("录制结束：blob=" + Math.round(blob.size / 1024) + "KB 分片=" + chunks.length);
+    const isMp4 = (usedMime || "").includes("mp4");
+    const blob = new Blob(chunks, { type: isMp4 ? "video/mp4" : "video/webm" });
+    log("录制结束：格式=" + (isMp4 ? "mp4" : "webm") + " blob=" + Math.round(blob.size / 1024) + "KB 分片=" + chunks.length);
     if (blob.size < 10000) return null; // 录制异常
     const dataUrl = await new Promise((res) => {
       const fr = new FileReader();
       fr.onload = () => res(fr.result);
       fr.readAsDataURL(blob);
     });
-    return { dataUrl, blob };
+    return { dataUrl, blob, ext: isMp4 ? "mp4" : "webm" };
   };
 
   // 录制后在离屏文档内解码自检：音频损坏则自动重录无声版，
@@ -251,5 +268,5 @@ async function recordVideo(dataUrls, secPerImage) {
     return { ok: false, error: "视频录制彻底失败" };
   }
   log("视频合成完成（约 " + Math.round(imgs.length * secPerImage) + " 秒）");
-  return { ok: true, dataUrl: result.dataUrl, logs };
+  return { ok: true, dataUrl: result.dataUrl, ext: result.ext, logs };
 }

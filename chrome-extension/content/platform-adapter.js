@@ -1463,15 +1463,19 @@
         if (rec && rec.ok && rec.dataUrl) {
           videoDataURL = rec.dataUrl;
           overlayLog("离屏视频合成完成");
-          // 自动下载一份到本地（~/Downloads）供发布前试播
+          // 自动下载一份到本地（~/Downloads）供发布前试播（MP4 优先）
           try {
+            const vExt = rec.ext || "webm";
             const a = document.createElement("a");
             a.href = videoDataURL;
-            a.download = "douyin-video-preview-" + Date.now() + ".webm";
+            a.download = "douyin-video-preview-" + Date.now() + "." + vExt;
             document.body.appendChild(a);
             a.click();
             a.remove();
-            overlayLog("试播视频已触发下载（douyin-video-preview-xxx.webm，请用 Chrome 打开播放——QuickTime 不支持 VP9 画面）");
+            overlayLog(
+              "试播视频已触发下载（douyin-video-preview-xxx." + vExt +
+              (vExt === "mp4" ? "，QuickTime 可直接播放）" : "，请用 Chrome 打开播放——QuickTime 不支持 VP9 画面）")
+            );
           } catch (e) {
             overlayLog("试播下载失败：" + e.message);
           }
@@ -1547,10 +1551,17 @@
           }
           const ok = await uploadImages(coverInput, [imgs[0]], 1);
           await sleep(3500); // 等待封面裁剪预览加载
-          const confirmBtn = findButtonByText(["完成", "确定", "确认"]);
-          if (confirmBtn) {
-            realClick(confirmBtn);
-            await sleep(1500);
+          // 封面弹窗的确认按钮是「保存」（v0.6.1 误点外层「完成」导致保存失败），
+          // 优先保存，若弹窗关闭后仍有「完成」按钮再补点一次
+          const saveBtn = findButtonByText(["保存", "保存并发布", "完成", "确定", "确认"]);
+          if (saveBtn) {
+            realClick(saveBtn);
+            await sleep(1800);
+          }
+          const doneBtn = findButtonByText(["完成"]);
+          if (doneBtn && doneBtn !== saveBtn) {
+            realClick(doneBtn);
+            await sleep(1200);
           }
           overlayLog(ok ? "封面已自动上传" : "封面文件注入失败，请手动设置封面");
           return !!ok;
@@ -1675,7 +1686,7 @@
 
   // ---------- 运行入口 ----------
   // 适配器版本号：附在每条结果消息里，用于确认页面运行的是哪一版代码
-  const ADAPTER_VERSION = "0.6.1";
+  const ADAPTER_VERSION = "0.6.2";
 
   // 页面内诊断浮层：每步与报错实时显示在页面左上角（黑底绿字），
   // 远程调试时直接读 DOM 即可知道卡在哪一步，不依赖弹窗日志
