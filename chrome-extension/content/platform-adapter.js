@@ -544,11 +544,18 @@
         .slice(0, 3)
         .map((e) => `${e.tagName}.${String(e.className).slice(0, 40)}`)
         .join(" / ");
-      const iframes = document.querySelectorAll("iframe").length;
+      const iframes = document.querySelectorAll("iframe");
+      const srcs = Array.from(iframes)
+        .slice(0, 3)
+        .map((f) => (f.src || "").slice(0, 60))
+        .filter(Boolean)
+        .join(" | ");
       if (ces) {
         diag = `（编辑区域: ${ces}${lastFillDiag ? " | " + lastFillDiag : ""}）`;
       } else {
-        diag = "（本 frame 无编辑区域" + (iframes ? `，${iframes} 个 iframe）` : "）");
+        diag =
+          "（本 frame 无编辑区域" +
+          (iframes.length ? `，${iframes.length} 个 iframe${srcs ? ": " + srcs : ""}）` : "）");
       }
     } catch (e) {}
     const msg = message + diag;
@@ -1050,7 +1057,7 @@
 
   // ---------- 运行入口 ----------
   // 适配器版本号：附在每条结果消息里，用于确认页面运行的是哪一版代码
-  const ADAPTER_VERSION = "0.8.5";
+  const ADAPTER_VERSION = "0.8.6";
 
   // 页面内诊断日志：应用户要求不再在页面上显示打印框，仅输出到控制台
   // （F12 → Console 可看完整日志；后台声明阶段会用 CDP Runtime.consoleAPICalled 同步）

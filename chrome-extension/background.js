@@ -827,31 +827,53 @@ async function cdpFixDeclaration(tabId) {
 // 世界的合成输入免疫——内容脚本定位/键入双双失效（正文标题空白）。
 // 改用 chrome.debugger：主页面 + 全部 OOPIF iframe 逐个 attach，在各自主世界
 // 定位编辑器并 CDP 真实键入（抖音自主声明修复的同款管线，页面无法区分真人）
+// v0.8.6 关键改造：遍历范围从「顶层文档」扩展为「主文档 + 同源 iframe 递归」。
+// 实测掘金编辑器重挂载后迁入同源 iframe（诊断反复出现「本 frame 无编辑区域，
+// 1 个 iframe」），旧快照对同源 iframe 完全致盲。SNAP/FOCUS/LEN 三个表达式
+// 必须使用完全一致的遍历顺序，保证候选索引 i 三处对齐
 const CDPF_SNAP = `(function(){
-  var out = { cands: [], tab: null };
+  var out = { cands: [], tab: null, iframes: 0 };
   try {
-    var all = document.querySelectorAll("textarea, [contenteditable='true']");
-    for (var i = 0; i < all.length; i++) {
-      var e = all[i];
-      var r = e.getBoundingClientRect();
-      var isField = e.tagName === "TEXTAREA" || e.tagName === "INPUT";
-      // v0.8.3：空态编辑框只有一行高（约 24~30px），contenteditable 阈值
-      // 从 50 降到 24，否则百家号空标题/空正文框全部被过滤（实测全空白）
-      if (!(r.width > 100 && r.height > (isField ? 20 : 24))) continue;
-      var ph = "";
-      try { ph = e.getAttribute("placeholder") || e.getAttribute("data-placeholder") || e.getAttribute("data-placeholder2") || ""; } catch (err) {}
-      var cls = "";
-      try { cls = (e.className && e.className.toString()) || ""; } catch (err) {}
-      var sig = cls + " " + ph;
-      out.cands.push({
-        i: i,
-        ta: e.tagName === "TEXTAREA" || e.tagName === "INPUT",
-        x: Math.round(r.left), y: Math.round(r.top),
-        w: Math.round(r.width), h: Math.round(r.height),
-        ph: String(ph).slice(0, 30), cls: cls.slice(0, 80),
-        ai: /chat|ai[-_]?assist|aihelp|deepseek|ai[-_]?chat/i.test(sig)
-      });
+    var cands = [];
+    function collect(doc, depth, ox, oy) {
+      if (!doc || depth > 4) return;
+      try {
+        var es = doc.querySelectorAll("textarea, [contenteditable='true']");
+        for (var k = 0; k < es.length; k++) {
+          var e = es[k];
+          var r = e.getBoundingClientRect();
+          var isField = e.tagName === "TEXTAREA" || e.tagName === "INPUT";
+          // v0.8.3：空态编辑框只有一行高（约 24~30px），contenteditable 阈值
+          // 从 50 降到 24，否则百家号空标题/空正文框全部被过滤（实测全空白）
+          if (!(r.width > 100 && r.height > (isField ? 20 : 24))) continue;
+          var ph = "";
+          try { ph = e.getAttribute("placeholder") || e.getAttribute("data-placeholder") || e.getAttribute("data-placeholder2") || ""; } catch (err) {}
+          var cls = "";
+          try { cls = (e.className && e.className.toString()) || ""; } catch (err) {}
+          var sig = cls + " " + ph;
+          // 坐标换算到顶层视口：叠加 iframe 自身的偏移
+          cands.push({
+            ta: isField,
+            x: Math.round(r.left + ox), y: Math.round(r.top + oy),
+            w: Math.round(r.width), h: Math.round(r.height),
+            ph: String(ph).slice(0, 30), cls: cls.slice(0, 80),
+            ai: /chat|ai[-_]?assist|aihelp|deepseek|ai[-_]?chat/i.test(sig)
+          });
+        }
+        var fs = doc.querySelectorAll("iframe");
+        for (var j = 0; j < fs.length; j++) {
+          try {
+            var fd = fs[j].contentDocument;
+            if (!fd) continue;
+            out.iframes++;
+            var fr = fs[j].getBoundingClientRect();
+            collect(fd, depth + 1, ox + fr.left, oy + fr.top);
+          } catch (e2) { /* 跨域 iframe 忽略 */ }
+        }
+      } catch (e3) {}
     }
+    collect(document, 0, 0, 0);
+    for (var i = 0; i < cands.length; i++) { cands[i].i = i; out.cands.push(cands[i]); }
     var els = document.querySelectorAll("div, span, button, li, a");
     var tabEl = null;
     for (var j = 0; j < els.length; j++) {
@@ -866,17 +888,33 @@ const CDPF_SNAP = `(function(){
   return out;
 })()`;
 
+// 索引必须与 CDPF_SNAP 的遍历顺序完全一致（主文档 + 同源 iframe 递归）。
+// 注意：iframe 内元素的 Selection/Range 必须用其所属文档的 API
 const cdpfFocusExpr = (i) => `(function(){
-  var e = document.querySelectorAll("textarea, [contenteditable='true']")[${i}];
+  var list = [];
+  function collect(doc, depth) {
+    if (!doc || depth > 4) return;
+    try {
+      var es = doc.querySelectorAll("textarea, [contenteditable='true']");
+      for (var k = 0; k < es.length; k++) list.push(es[k]);
+      var fs = doc.querySelectorAll("iframe");
+      for (var j = 0; j < fs.length; j++) {
+        try { if (fs[j].contentDocument) collect(fs[j].contentDocument, depth + 1); } catch (e2) {}
+      }
+    } catch (e3) {}
+  }
+  collect(document, 0);
+  var e = list[${i}];
   if (!e) return false;
+  var d = e.ownerDocument || document;
   e.focus();
   try {
     if (e.tagName === "TEXTAREA" || e.tagName === "INPUT") {
       var n = (e.value || "").length;
       e.setSelectionRange(n, n);
     } else {
-      var s = document.getSelection();
-      var rg = document.createRange();
+      var s = d.getSelection();
+      var rg = d.createRange();
       rg.selectNodeContents(e);
       rg.collapse(false);
       s.removeAllRanges();
@@ -887,7 +925,20 @@ const cdpfFocusExpr = (i) => `(function(){
 })()`;
 
 const cdpfLenExpr = (i) => `(function(){
-  var e = document.querySelectorAll("textarea, [contenteditable='true']")[${i}];
+  var list = [];
+  function collect(doc, depth) {
+    if (!doc || depth > 4) return;
+    try {
+      var es = doc.querySelectorAll("textarea, [contenteditable='true']");
+      for (var k = 0; k < es.length; k++) list.push(es[k]);
+      var fs = doc.querySelectorAll("iframe");
+      for (var j = 0; j < fs.length; j++) {
+        try { if (fs[j].contentDocument) collect(fs[j].contentDocument, depth + 1); } catch (e2) {}
+      }
+    } catch (e3) {}
+  }
+  collect(document, 0);
+  var e = list[${i}];
   if (!e) return -1;
   return ((e.value !== undefined ? e.value : e.textContent) || "").length;
 })()`;
@@ -1194,6 +1245,7 @@ async function cdpVerifyFilled(tabId, minLen) {
   try {
     if (!(await usable(mainTarget))) return null;
     // 最多 4 次、每次间隔 4 秒：给「重挂载 + 草稿自动保存恢复」留足时间
+    let observed = null;
     for (let i = 0; i < 4; i++) {
       if (i > 0) await sleepMs(4000);
       let best = null;
@@ -1202,13 +1254,15 @@ async function cdpVerifyFilled(tabId, minLen) {
         const v = await evalOn(tgt, CDPF_VERIFY_EXPR).catch(() => null);
         if (v && v.maxLen > (best ? best.maxLen : 0)) best = v;
       }
+      if (best && (!observed || best.maxLen > observed.maxLen)) observed = best;
       if (best && best.maxLen >= minLen) {
         await clearAll();
         await showOk("填充成功：此前失败提示是编辑器重挂载期间的误报，内容已确认写入（字数 " + best.maxLen + "）");
         return best;
       }
     }
-    return null;
+    // 未达标也返回最后一次观察结果（调用方写进诊断：是真没写入还是误报）
+    return observed;
   } catch (e) {
     return null;
   } finally {
@@ -1271,12 +1325,17 @@ async function publishToPlatform(platformId, payload) {
     if ((!r || !r.ok || r.method === "clipboard") && (platformId === "juejin" || platformId === "csdn")) {
       const minLen = Math.min(50, Math.max(20, Math.floor(String((payload && payload.markdown) || "").length / 4)));
       const v = await cdpVerifyFilled(tab.id, minLen);
-      if (v) {
+      if (v && v.maxLen >= minLen) {
         r = {
           ok: true,
           method: "remount-verify",
           message: "内容已确认写入编辑器（重挂载恢复，字数 " + v.maxLen + "）",
         };
+      } else if (v && r && r.message) {
+        // 未达标：把终判观察写进最终消息——「真没写入」有据可查
+        r.message +=
+          "｜终判复核：所有编辑区最大字数 " + (v.maxLen || 0) +
+          (v.where ? "（位于 " + v.where + "）" : "") + "，内容确实未写入";
       }
     }
     // 头条标题最终兜底：无论前面哪条路径，只要标题框还是空的，
