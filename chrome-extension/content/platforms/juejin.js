@@ -22,24 +22,30 @@
       ];
       // 关键：等草稿创建完成（URL 从 /drafts/new 变为 /drafts/{id}）。
       // 否则编辑器随后重挂载会把粘贴的内容清空（实测踩坑）
+      say("掘金：等待草稿创建完成（最长 12 秒）...");
       await waitFor(
         () =>
           /juejin\.cn\/editor\/drafts\/(?!new\b)/.test(location.href) ? true : null,
         12000
       );
+      say("掘金：定位正文编辑器...");
       const editor = await waitFor(() => qVisible(sels) || q(sels), 10000);
       if (editor) {
+        say("掘金：已定位编辑器，开始填充正文...");
         let m = await fillCodeEditor(editor, p.markdown, sels);
         // 合成粘贴被掘金编辑器忽略（正文空白）→ CDP 真实键入兜底
         if (!m) {
-          say("合成粘贴无效，改用 CDP 真实键入正文...");
+          say("掘金：合成粘贴无效，改用 CDP 真实键入正文...");
           m = await cdpFillEditor(p.markdown, sels);
         }
         if (m) {
           return { ok: true, method: m, message: "已填充（发布前请选分类和标签）" };
         }
+        const curLen = ((editor.textContent || editor.value || "") + "").length;
+        return clipboardFallback(p.markdown, null,
+          "掘金填充失败（编辑器已找到，合成粘贴与 CDP 键入均未写入，当前编辑器字数 " + curLen + "），Markdown 已复制，请手动粘贴");
       }
-      return clipboardFallback(p.markdown, null, "掘金编辑器填充失败，Markdown 已复制，请手动粘贴");
+      return clipboardFallback(p.markdown, null, "掘金编辑器未定位到（可能页面结构变化），Markdown 已复制，请手动粘贴");
         }
       })(p, phase);
     },

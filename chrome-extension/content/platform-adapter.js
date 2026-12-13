@@ -278,8 +278,11 @@
   }
 
   async function cdpFillEditor(text, sels) {
+    // 优先可见元素：CDP 真实点击落在不可见元素的零尺寸矩形上只会点空
     const el = qVisible(sels) || q(sels);
     if (!el) return null;
+    const r = el.getBoundingClientRect();
+    if (!r || r.width <= 0 || r.height <= 0) return null;
     return cdpFillElement(el, text);
   }
 
@@ -945,7 +948,7 @@
 
   // ---------- 运行入口 ----------
   // 适配器版本号：附在每条结果消息里，用于确认页面运行的是哪一版代码
-  const ADAPTER_VERSION = "0.7.2";
+  const ADAPTER_VERSION = "0.7.3";
 
   // 页面内诊断日志：应用户要求不再在页面上显示打印框，仅输出到控制台
   // （F12 → Console 可看完整日志；后台声明阶段会用 CDP Runtime.consoleAPICalled 同步）
