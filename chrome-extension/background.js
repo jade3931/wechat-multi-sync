@@ -371,6 +371,69 @@ async function fillInMainWorld(tabId, fillFn, payload) {
   }
 }
 
+// ---------- 抖音描述 CDP 修复 ----------
+// 实测：内容脚本（含 execCommand/DataTransfer 粘贴）对抖音新版描述编辑器
+// 的清空/重填会被框架完全忽略，抖音 AI 还会把描述改写成全文导致 1000/1000。
+// 用 CDP 真实输入（选区 → Input.insertText，同真实键盘）替换，框架无法忽略。
+const DY_DESC_EL =
+  `document.querySelector('div[contenteditable="true"][data-placeholder*="描述"]') || ` +
+  `document.querySelector('div[contenteditable="true"][data-placeholder*="简介"]') || ` +
+  `document.querySelector('.ql-editor[contenteditable="true"]') || ` +
+  `document.querySelector('textarea[placeholder*="描述"]') || ` +
+  `document.querySelector('div[contenteditable="true"]')`;
+
+async function cdpFixDouyinDesc(tabId, caption) {
+  const target = { tabId };
+  let attached = false;
+  const evalJs = async (expr) => {
+    const res = await chrome.debugger.sendCommand(target, "Runtime.evaluate", {
+      expression: expr,
+      returnByValue: true,
+      awaitPromise: true,
+    });
+    return res && res.result ? res.result.value : null;
+  };
+  const descLen = () =>
+    evalJs(
+      `(() => { const el = ${DY_DESC_EL}; if (!el) return -1; return ((el.textContent || el.value || "") + "").replace(/\\s+/g, "").length; })()`
+    );
+  try {
+    await chrome.debugger.attach(target, "1.3");
+    attached = true;
+    const len = await descLen();
+    if (len < 0) return { ok: false, reason: "未找到描述框" };
+    if (len <= 620) return { ok: true, reason: "描述正常（" + len + " 字），无需修复" };
+    const focused = await evalJs(`(() => {
+      const el = ${DY_DESC_EL};
+      if (!el) return false;
+      el.focus();
+      const sel = window.getSelection();
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      return true;
+    })()`);
+    if (!focused) return { ok: false, reason: "无法选中描述框" };
+    await new Promise((r) => setTimeout(r, 300));
+    await chrome.debugger.sendCommand(target, "Input.insertText", {
+      text: String(caption || "").slice(0, 600),
+    });
+    await new Promise((r) => setTimeout(r, 800));
+    const len2 = await descLen();
+    return {
+      ok: len2 > 0 && len2 <= 650,
+      reason: `描述被AI改写（${len} 字），CDP 修复后 ${len2} 字`,
+    };
+  } catch (e) {
+    return { ok: false, reason: "CDP 修复异常：" + e.message };
+  } finally {
+    if (attached) {
+      try { await chrome.debugger.detach(target); } catch (e) {}
+    }
+  }
+}
+
 async function publishToPlatform(platformId, payload) {
   const platform = PLATFORMS[platformId];
   if (!platform) return { ok: false, message: "未知平台" };
@@ -402,6 +465,12 @@ async function publishToPlatform(platformId, payload) {
           "；" +
           (r.message || "");
       }
+    }
+    // 抖音描述最终兜底：抖音 AI 会把描述改写成全文（1000/1000 超限），
+    // 内容脚本的修复被编辑器框架忽略——用 CDP 真实输入替换为精简文案
+    if (platformId === "douyin" && r && r.caption) {
+      const fix = await cdpFixDouyinDesc(tab.id, r.caption);
+      if (r.message) r.message = `描述检查：${fix.reason}；` + r.message;
     }
     return r || { ok: false, message: "适配器无返回" };
   } catch (e) {

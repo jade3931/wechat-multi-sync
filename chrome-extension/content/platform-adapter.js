@@ -1669,6 +1669,7 @@
           return {
             ok: true,
             method: "douyin-video",
+            caption: safeCaption, // 供后台 CDP 描述修复使用
             message: `短视频已上传（${imgs.length} 个画面串成，约 ${Math.round(imgs.length * 2.5)} 秒），视频已自动下载到「下载」目录可先试播；描述 ${safeCaption.length} 字（带看门狗防AI改写）${nameOk ? "、作品名称已填" : ""}${musicOk ? "、背景音乐已从抖音音乐库添加" : "，背景音乐请点右侧「添加音乐」手动选一首"}；${filled ? "描述填充完成" : "描述填充失败请手动粘贴"}，请确认后手动点击发布`,
           };
         }
@@ -1703,6 +1704,7 @@
         return {
           ok: true,
           method: "douyin-graphic",
+          caption: safeCaption, // 供后台 CDP 描述修复使用
           message: `已降级图文：上传 ${uploaded} 张图（首图即封面），描述 ${safeCaption.length} 字（≤600 上限）${nameOk ? "、作品名称已填" : ""}${filled2 ? "填充完成" : "填充失败请手动粘贴"}`,
         };
       }
@@ -1712,7 +1714,7 @@
 
   // ---------- 运行入口 ----------
   // 适配器版本号：附在每条结果消息里，用于确认页面运行的是哪一版代码
-  const ADAPTER_VERSION = "0.5.5";
+  const ADAPTER_VERSION = "0.5.6";
 
   // 页面内诊断浮层：每步与报错实时显示在页面左上角（黑底绿字），
   // 远程调试时直接读 DOM 即可知道卡在哪一步，不依赖弹窗日志
