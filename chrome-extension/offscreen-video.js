@@ -126,15 +126,15 @@ async function recordVideo(dataUrls, secPerImage) {
   drawCover(imgs[0], 1);
 
   const drawSequence = async () => {
+    // v0.6.5：去掉黑场淡入。抖音封面取自视频开头帧，之前的淡入让首帧
+    // 接近全黑（用户反馈「封面太暗看不到字体」）；现在每页全亮起始，
+    // 页与页之间仅保留交叉淡出过渡
     for (let i = 0; i < imgs.length; i++) {
       const seg = secPerImage * 1000;
-      for (let t = 1; t <= 6; t++) { // 淡入
-        drawCover(imgs[i], t / 6);
-        await sleep((seg * 0.15) / 6);
-      }
-      await sleep(seg * 0.7); // 静置
+      drawCover(imgs[i], 1); // 全亮起始，无黑场
+      await sleep(seg * 0.85); // 静置
       if (i < imgs.length - 1) {
-        for (let t = 1; t <= 6; t++) { // 交叉淡出
+        for (let t = 1; t <= 6; t++) { // 交叉淡出到下一页
           drawCover(imgs[i], 1);
           ctx.globalAlpha = t / 6;
           const nx = imgs[i + 1];

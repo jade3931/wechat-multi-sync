@@ -529,6 +529,43 @@ async function handlePublish(payload, platformIds) {
   chrome.runtime.sendMessage({ type: "publishDone", results }).catch(() => {});
 }
 
+// ---------- CDP 真实鼠标点击（通用兜底） ----------
+// 抖音部分弹窗控件（自主声明单选等）会忽略内容脚本的合成事件
+// （isTrusted=false）——用 CDP Input.dispatchMouseEvent 走真实输入管线，
+// 页面无法区分与真人操作的区别
+async function cdpClickAt(tabId, x, y) {
+  const target = { tabId };
+  let attached = false;
+  try {
+    // 已附加（如其他 CDP 流程持有）则直接复用，否则新附加并在用完释放
+    try {
+      await chrome.debugger.sendCommand(target, "Runtime.evaluate", {
+        expression: "1",
+        returnByValue: true,
+      });
+    } catch (e) {
+      await chrome.debugger.attach(target, "1.3");
+      attached = true;
+    }
+    const opts = { x: Math.round(x), y: Math.round(y), button: "left", clickCount: 1 };
+    await chrome.debugger.sendCommand(target, "Input.dispatchMouseEvent", {
+      type: "mousePressed",
+      ...opts,
+    });
+    await chrome.debugger.sendCommand(target, "Input.dispatchMouseEvent", {
+      type: "mouseReleased",
+      ...opts,
+    });
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  } finally {
+    if (attached) {
+      try { await chrome.debugger.detach(target); } catch (e) {}
+    }
+  }
+}
+
 // ---------- Offscreen 离屏文档：视频合成引擎 ----------
 // 扩展页面豁免浏览器自动播放策略，AudioContext 可无手势运行——
 // 背景音乐合成、画面绘制、MediaRecorder 全部在离屏文档中执行
@@ -573,6 +610,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === "close-offscreen") {
     chrome.offscreen.closeDocument().catch(() => {});
     sendResponse({ ok: true });
+  }
+  if (msg.type === "cdp-click" && sender.tab) {
+    cdpClickAt(sender.tab.id, msg.x, msg.y).then((r) => sendResponse(r));
+    return true; // 异步响应
   }
   return false;
 });

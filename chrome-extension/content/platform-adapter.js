@@ -1728,48 +1728,94 @@
       };
 
       // 自主声明 → 选「内容为个人观点或见解」并点确定。
-      // 声明弹窗可能已自动弹出；没弹出时先点「自主声明」入口打开
+      // v0.6.4 的合成点击被抖音单选组件忽略（弹窗卡住不动）——改用 CDP
+      // 真实鼠标点击（Input.dispatchMouseEvent，走真实输入管线），
+      // 并以「确定按钮激活/弹窗关闭」作为真选中信号
+      const cdpClickAt = (x, y) =>
+        new Promise((resolve) => {
+          try {
+            chrome.runtime.sendMessage(
+              { type: "cdp-click", x: Math.round(x), y: Math.round(y) },
+              (r) => {
+                void chrome.runtime.lastError;
+                resolve(r || { ok: false });
+              }
+            );
+          } catch (e) {
+            resolve({ ok: false });
+          }
+        });
+
       const setDeclaration = async () => {
         const RADIO_TEXT = "内容为个人观点或见解";
-        const findRow = () =>
-          Array.from(document.querySelectorAll("div, label, li, span")).find(
+        const findLeaf = () =>
+          Array.from(document.querySelectorAll("div, span, p, label, li")).find(
             (e) =>
-              (e.textContent || "").includes(RADIO_TEXT) &&
-              (e.textContent || "").trim().length < RADIO_TEXT.length + 6 &&
+              e.children.length === 0 &&
+              (e.textContent || "").trim() === RADIO_TEXT &&
               e.getBoundingClientRect().width > 0
           );
+        const findOk = () =>
+          Array.from(document.querySelectorAll("button, div, span")).find(
+            (e) =>
+              e.children.length === 0 &&
+              (e.textContent || "").trim() === "确定" &&
+              e.getBoundingClientRect().width > 40 &&
+              e.getBoundingClientRect().height > 20
+          );
+        // 未选中时抖音的「确定」是禁用态（灰）；以此判断是否真的选上了
+        const okEnabled = () => {
+          const b = findOk();
+          if (!b) return false;
+          const btn = b.closest("button") || b;
+          if (btn.disabled) return false;
+          if ((btn.getAttribute("aria-disabled") || "") === "true") return false;
+          return !/disabled/i.test(btn.className || "");
+        };
         try {
-          let row = findRow();
-          if (!row) {
+          let leaf = findLeaf();
+          if (!leaf) {
             if (!clickByText(["自主声明"])) return "none";
             await sleep(1500);
-            row = findRow();
+            leaf = findLeaf();
           }
-          if (!row) {
+          if (!leaf) {
             overlayLog("自主声明弹窗未出现，跳过");
             return "none";
           }
-          say("自主声明：选择「个人观点或见解」...");
-          const target = row.closest("label, li") || row;
-          realClick(target);
-          // 若行内有原生 radio，直接置选中并派发事件
-          const input =
-            target.querySelector('input[type="radio"]') ||
-            (row.closest("label, li") || row.parentElement || row).querySelector('input[type="radio"]');
-          if (input) {
-            input.checked = true;
-            input.dispatchEvent(new Event("input", { bubbles: true }));
-            input.dispatchEvent(new Event("change", { bubbles: true }));
+          say("自主声明：选择「个人观点或见解」（CDP 真实点击）...");
+          // 候选点击点：选项文字中心 → 所在行左端（单选圆点）→ 行中心
+          const rect = leaf.getBoundingClientRect();
+          const pts = [{ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }];
+          let rowEl = leaf.parentElement;
+          for (let up = 0; up < 4 && rowEl; up++) {
+            const r = rowEl.getBoundingClientRect();
+            if (r.height > 30 && r.height < 140) {
+              pts.push({ x: r.left + 20, y: r.top + r.height / 2 });
+              pts.push({ x: r.left + r.width / 2, y: r.top + r.height / 2 });
+            }
+            rowEl = rowEl.parentElement;
           }
-          await sleep(1000);
-          // 确认弹窗
-          const okBtn = findButtonByText(["确定", "确认"]);
-          if (okBtn) {
-            realClick(okBtn);
+          let selected = false;
+          for (const pt of pts.slice(0, 6)) {
+            await cdpClickAt(pt.x, pt.y);
             await sleep(1200);
+            if (okEnabled()) {
+              selected = true;
+              break;
+            }
           }
-          overlayLog("自主声明已选「个人观点或见解」");
-          return "ok";
+          if (!selected) overlayLog("未能确认选中态，仍尝试点确定...");
+          const okBtn = findOk();
+          if (okBtn) {
+            const r = okBtn.getBoundingClientRect();
+            await cdpClickAt(r.left + r.width / 2, r.top + r.height / 2);
+            await sleep(1500);
+          }
+          // 验证：弹窗已关闭才算成功
+          const stillOpen = !!(findLeaf() && findOk());
+          overlayLog(stillOpen ? "声明弹窗仍未关闭，请手动处理" : "自主声明已选「个人观点或见解」并确定");
+          return stillOpen ? "fail" : "ok";
         } catch (e) {
           overlayLog("自主声明处理异常：" + (e && e.message ? e.message : e));
           return "fail";
@@ -1897,7 +1943,7 @@
 
   // ---------- 运行入口 ----------
   // 适配器版本号：附在每条结果消息里，用于确认页面运行的是哪一版代码
-  const ADAPTER_VERSION = "0.6.4";
+  const ADAPTER_VERSION = "0.6.5";
 
   // 页面内诊断浮层：每步与报错实时显示在页面左上角（黑底绿字），
   // 远程调试时直接读 DOM 即可知道卡在哪一步，不依赖弹窗日志
