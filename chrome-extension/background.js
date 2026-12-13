@@ -888,7 +888,9 @@ const CDPF_SNAP = `(function(){
   return out;
 })()`;
 
-// 索引必须与 CDPF_SNAP 的遍历顺序完全一致（主文档 + 同源 iframe 递归）。
+// 索引必须与 CDPF_SNAP 的遍历顺序和**尺寸过滤**完全一致（主文档 + 同源
+// iframe 递归）——v0.8.6 曾只加过滤到 SNAP、FOCUS/LEN 不加，索引错位导致
+// fillOne 聚焦错元素、校验错元素 → 误判失败 → 重试追加 → 内容重复（实测）。
 // 注意：iframe 内元素的 Selection/Range 必须用其所属文档的 API
 const cdpfFocusExpr = (i) => `(function(){
   var list = [];
@@ -896,7 +898,14 @@ const cdpfFocusExpr = (i) => `(function(){
     if (!doc || depth > 4) return;
     try {
       var es = doc.querySelectorAll("textarea, [contenteditable]:not([contenteditable=false])");
-      for (var k = 0; k < es.length; k++) list.push(es[k]);
+      for (var k = 0; k < es.length; k++) {
+        var e = es[k];
+        var r = e.getBoundingClientRect();
+        var isField = e.tagName === "TEXTAREA" || e.tagName === "INPUT";
+        // 与 CDPF_SNAP 完全一致的过滤条件，保证索引对齐
+        if (!(r.width > 100 && r.height > (isField ? 20 : 24))) continue;
+        list.push(e);
+      }
       var fs = doc.querySelectorAll("iframe");
       for (var j = 0; j < fs.length; j++) {
         try { if (fs[j].contentDocument) collect(fs[j].contentDocument, depth + 1); } catch (e2) {}
@@ -930,7 +939,14 @@ const cdpfLenExpr = (i) => `(function(){
     if (!doc || depth > 4) return;
     try {
       var es = doc.querySelectorAll("textarea, [contenteditable]:not([contenteditable=false])");
-      for (var k = 0; k < es.length; k++) list.push(es[k]);
+      for (var k = 0; k < es.length; k++) {
+        var e = es[k];
+        var r = e.getBoundingClientRect();
+        var isField = e.tagName === "TEXTAREA" || e.tagName === "INPUT";
+        // 与 CDPF_SNAP 完全一致的过滤条件，保证索引对齐
+        if (!(r.width > 100 && r.height > (isField ? 20 : 24))) continue;
+        list.push(e);
+      }
       var fs = doc.querySelectorAll("iframe");
       for (var j = 0; j < fs.length; j++) {
         try { if (fs[j].contentDocument) collect(fs[j].contentDocument, depth + 1); } catch (e2) {}
@@ -1205,13 +1221,26 @@ const CDPF_VERIFY_EXPR = `(function(){
 async function cdpVerifyFilled(tabId, minLen) {
   const mainTarget = { tabId };
   const held = [];
+  let lastEvalErr = "";
   const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+  // v0.9.0：evalOn 捕获异常详情（表达式抛错时 res.result.value 为 undefined，
+  // 此前静默变 null → 观察恒空 → 诊断只报「不可用」，无从定位）
   const evalOn = async (tgt, expr) => {
-    const res = await chrome.debugger.sendCommand(tgt, "Runtime.evaluate", {
-      expression: expr,
-      returnByValue: true,
-    });
-    return res && res.result ? res.result.value : null;
+    try {
+      const res = await chrome.debugger.sendCommand(tgt, "Runtime.evaluate", {
+        expression: expr,
+        returnByValue: true,
+      });
+      if (res && res.exceptionDetails) {
+        const ed = res.exceptionDetails;
+        lastEvalErr = String((ed.exception && ed.exception.description) || ed.text || "表达式异常").slice(0, 150);
+        return null;
+      }
+      return res && res.result ? res.result.value : null;
+    } catch (e) {
+      lastEvalErr = String((e && e.message) || e).slice(0, 150);
+      return null;
+    }
   };
   const usable = async (tgt) => {
     try {
@@ -1280,8 +1309,9 @@ async function cdpVerifyFilled(tabId, minLen) {
         return best;
       }
     }
-    // 未达标也返回最后一次观察结果（调用方写进诊断：是真没写入还是误报）
-    return observed;
+    // 未达标也返回最后一次观察结果（调用方写进诊断：是真没写入还是误报）；
+    // 全程无观察时带回 evalOn 的异常详情，不再只报「不可用」
+    return observed || (lastEvalErr ? { error: "复核表达式执行失败: " + lastEvalErr } : null);
   } catch (e) {
     return { error: String((e && e.message) || e) };
   } finally {

@@ -48,6 +48,36 @@
     return null;
   }
 
+  // v0.9.0：跨 iframe 查找——掘金编辑器实测迁入同源 srcdoc iframe，
+  // q/qVisible 只搜主文档会永远「未定位到」。递归同源 iframe 的
+  // contentDocument（跨域自动跳过），可见优先、无可见取第一个
+  function qDeep(candidates) {
+    const hit = qVisible(candidates) || q(candidates);
+    if (hit) return hit;
+    for (const f of document.querySelectorAll("iframe")) {
+      try {
+        const d = f.contentDocument;
+        if (!d) continue;
+        for (const s of candidates) {
+          for (const el of d.querySelectorAll(s)) {
+            if (el.offsetParent !== null && (el.clientWidth || 0) > 150) return el;
+          }
+        }
+      } catch (e) { /* 跨域 iframe 忽略 */ }
+    }
+    for (const f of document.querySelectorAll("iframe")) {
+      try {
+        const d = f.contentDocument;
+        if (!d) continue;
+        for (const s of candidates) {
+          const el = d.querySelector(s);
+          if (el) return el;
+        }
+      } catch (e) { /* 跨域 iframe 忽略 */ }
+    }
+    return null;
+  }
+
   // 精确文本匹配并点击（叶子节点优先，同时点父级容器提高 React 兼容性）
   function clickByText(texts) {
     const all = Array.from(document.querySelectorAll("a,button,span,div,li,p,[role=tab]"));
@@ -150,10 +180,13 @@
   }
 
   // 把光标真正放进 contenteditable（部分编辑器要求有选区才接受粘贴）
+  // v0.9.0：Selection/Range 必须用元素所属文档的 API——掘金编辑器在
+  // srcdoc iframe 里时，主文档的 getSelection 操作的是错误文档
   function placeCaret(el, atStart = true) {
     try {
-      const sel = window.getSelection();
-      const range = document.createRange();
+      const d = el.ownerDocument || document;
+      const sel = d.getSelection();
+      const range = d.createRange();
       range.selectNodeContents(el);
       range.collapse(atStart);
       sel.removeAllRanges();
@@ -281,11 +314,13 @@
       let x = 0, y = 0, noClick = false;
       if (mode === "focus") {
         // 聚焦模式：content script 侧 focus（子 frame 可靠），后台不点鼠标
+        // v0.9.0：选区用元素所属文档的 API（srcdoc iframe 元素）
         try { el.focus({ preventScroll: false }); } catch (e) {}
         try {
-          const sel = window.getSelection();
+          const d = el.ownerDocument || document;
+          const sel = d.getSelection();
           if (sel) {
-            const rg = document.createRange();
+            const rg = d.createRange();
             rg.selectNodeContents(el);
             rg.collapse(false);
             sel.removeAllRanges();
@@ -333,10 +368,13 @@
 
   async function cdpFillEditor(text, sels) {
     // 优先可见元素：CDP 真实点击落在不可见元素的零尺寸矩形上只会点空
-    const el = qVisible(sels) || q(sels);
+    // v0.9.0：qDeep 递归同源 iframe（掘金编辑器实测在 srcdoc iframe 里）
+    const el = qDeep(sels);
     if (!el) return null;
     const r = el.getBoundingClientRect();
     if (!r || r.width <= 0 || r.height <= 0) return null;
+    // srcdoc iframe 内元素的坐标是 iframe 本地坐标——focus 模式不依赖
+    // 坐标（两段式第一段），iframe 偏移由 frameEl 参数处理
     return cdpFillElement(el, text);
   }
 
@@ -350,10 +388,12 @@
       // 编辑器可能重挂载（如掘金创建草稿后 URL 跳转），重新定位。
       // v0.8.2：重定位不到说明正在重挂载——等待后重试，绝不能用失效的
       // 旧元素填充/校验（会白填 + 字数恒 0 误报失败）
+      // v0.9.0：qDeep 递归同源 iframe（掘金编辑器实测在 srcdoc iframe 里）；
+      // 重定位不到但传入元素仍连接在文档里时继续用它
       if (sels) {
-        const again = qVisible(sels) || q(sels);
+        const again = qDeep(sels);
         if (again) el = again;
-        else if (attempt < 2) {
+        else if ((!el || !el.isConnected) && attempt < 2) {
           await sleep(800);
           continue;
         }
@@ -362,12 +402,13 @@
         setNativeValue(el, text);
         return "value";
       }
-      // 清掉上次残留，避免重复粘贴
+      const edoc = el.ownerDocument || document;
+      // 清掉上次残留，避免重复粘贴（用元素所属文档的 execCommand）
       if (len(el) > 0) {
         try {
           el.focus();
-          document.execCommand("selectAll", false, null);
-          document.execCommand("delete", false, null);
+          edoc.execCommand("selectAll", false, null);
+          edoc.execCommand("delete", false, null);
         } catch (e) {}
         await sleep(300);
       }
@@ -383,8 +424,8 @@
       // 方式 2：execCommand insertText（CM6 对 beforeinput 的兼容路径）
       el.focus();
       try {
-        document.execCommand("selectAll", false, null);
-        document.execCommand("insertText", false, text);
+        edoc.execCommand("selectAll", false, null);
+        edoc.execCommand("insertText", false, text);
       } catch (e) {}
       await sleep(1200);
       if (len(el) >= okLen) {
@@ -1060,7 +1101,7 @@
 
   // ---------- 运行入口 ----------
   // 适配器版本号：附在每条结果消息里，用于确认页面运行的是哪一版代码
-  const ADAPTER_VERSION = "0.8.9";
+  const ADAPTER_VERSION = "0.9.0";
 
   // 页面内诊断日志：应用户要求不再在页面上显示打印框，仅输出到控制台
   // （F12 → Console 可看完整日志；后台声明阶段会用 CDP Runtime.consoleAPICalled 同步）
@@ -1081,6 +1122,7 @@
     waitFor,
     q,
     qVisible,
+    qDeep,
     clickByText,
     findButtonByText,
     realClick,

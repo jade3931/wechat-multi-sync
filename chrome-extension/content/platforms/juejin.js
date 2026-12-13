@@ -7,7 +7,7 @@
   window.WMS_PLATFORMS = window.WMS_PLATFORMS || {};
   window.WMS_PLATFORMS["juejin"] = {
     id: "juejin",
-    version: "1.3.0",
+    version: "1.4.0",
     fill: function (p, phase) {
       return (async function (p, phase) {
         with (window.WMS || {}) {
@@ -22,6 +22,19 @@
       ];
       // 关键：等草稿创建完成（URL 从 /drafts/new 变为 /drafts/{id}）。
       // 否则编辑器随后重挂载会把粘贴的内容清空（实测踩坑）
+      // v0.9.0：编辑器实测迁入同源 srcdoc iframe——qDeep 递归同源 iframe
+      // 查找（q/qVisible 只搜主文档会永远「未定位到」，之前几轮「1 个
+      // iframe」诊断即此）。排 AI 聊天框后取面积最大者
+      const findEd = () => {
+        const selsAll = sels.join(",");
+        const cands = Array.from(document.querySelectorAll(selsAll));
+        for (const f of document.querySelectorAll("iframe")) {
+          try {
+            if (f.contentDocument) cands.push(...Array.from(f.contentDocument.querySelectorAll(selsAll)));
+          } catch (e) { /* 跨域 iframe 忽略 */ }
+        }
+        return pickMainEditor(cands) || qDeep(sels);
+      };
       say("掘金：等待草稿创建完成（最长 12 秒）...");
       await waitFor(
         () =>
@@ -30,13 +43,7 @@
       );
       say("掘金：定位正文编辑器...");
       // 排除标题框/AI 聊天框后取面积最大者（防正文打进 AI 助手聊天框）
-      const editor = await waitFor(
-        () =>
-          pickMainEditor(Array.from(document.querySelectorAll(sels.join(",")))) ||
-          qVisible(sels) ||
-          q(sels),
-        10000
-      );
+      const editor = await waitFor(findEd, 10000);
       if (editor) {
         say("掘金：已定位编辑器，开始填充正文...");
         // v0.8.1/v0.8.2 防重挂载（「有时成功有时空白/填好了还报错」的根因）：
@@ -44,10 +51,6 @@
         //（字数 0 误报失败），而草稿自动保存会把键入的内容带回新编辑器。
         // 策略：多轮填充（每轮重新定位）+ 成功后盯梢 6 秒被清则重灌
         // + 终判重找当前真实编辑器按字数判成功
-        const findEd = () =>
-          pickMainEditor(Array.from(document.querySelectorAll(sels.join(",")))) ||
-          qVisible(sels) ||
-          q(sels);
         const minOk = Math.min(50, Math.max(20, Math.floor((p.markdown || "").length / 4)));
         let m = null;
         for (let round = 0; round < 4 && !m; round++) {
