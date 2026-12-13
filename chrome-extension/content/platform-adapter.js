@@ -1727,100 +1727,9 @@
         }
       };
 
-      // 自主声明 → 选「内容为个人观点或见解」并点确定。
-      // v0.6.4 的合成点击被抖音单选组件忽略（弹窗卡住不动）——改用 CDP
-      // 真实鼠标点击（Input.dispatchMouseEvent，走真实输入管线），
-      // 并以「确定按钮激活/弹窗关闭」作为真选中信号
-      const cdpClickAt = (x, y) =>
-        new Promise((resolve) => {
-          try {
-            chrome.runtime.sendMessage(
-              { type: "cdp-click", x: Math.round(x), y: Math.round(y) },
-              (r) => {
-                void chrome.runtime.lastError;
-                resolve(r || { ok: false });
-              }
-            );
-          } catch (e) {
-            resolve({ ok: false });
-          }
-        });
-
-      const setDeclaration = async () => {
-        const RADIO_TEXT = "内容为个人观点或见解";
-        const findLeaf = () =>
-          Array.from(document.querySelectorAll("div, span, p, label, li")).find(
-            (e) =>
-              e.children.length === 0 &&
-              (e.textContent || "").trim() === RADIO_TEXT &&
-              e.getBoundingClientRect().width > 0
-          );
-        const findOk = () =>
-          Array.from(document.querySelectorAll("button, div, span")).find(
-            (e) =>
-              e.children.length === 0 &&
-              (e.textContent || "").trim() === "确定" &&
-              e.getBoundingClientRect().width > 40 &&
-              e.getBoundingClientRect().height > 20
-          );
-        // 未选中时抖音的「确定」是禁用态（灰）；以此判断是否真的选上了
-        const okEnabled = () => {
-          const b = findOk();
-          if (!b) return false;
-          const btn = b.closest("button") || b;
-          if (btn.disabled) return false;
-          if ((btn.getAttribute("aria-disabled") || "") === "true") return false;
-          return !/disabled/i.test(btn.className || "");
-        };
-        try {
-          let leaf = findLeaf();
-          if (!leaf) {
-            if (!clickByText(["自主声明"])) return "none";
-            await sleep(1500);
-            leaf = findLeaf();
-          }
-          if (!leaf) {
-            overlayLog("自主声明弹窗未出现，跳过");
-            return "none";
-          }
-          say("自主声明：选择「个人观点或见解」（CDP 真实点击）...");
-          // 候选点击点：选项文字中心 → 所在行左端（单选圆点）→ 行中心
-          const rect = leaf.getBoundingClientRect();
-          const pts = [{ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }];
-          let rowEl = leaf.parentElement;
-          for (let up = 0; up < 4 && rowEl; up++) {
-            const r = rowEl.getBoundingClientRect();
-            if (r.height > 30 && r.height < 140) {
-              pts.push({ x: r.left + 20, y: r.top + r.height / 2 });
-              pts.push({ x: r.left + r.width / 2, y: r.top + r.height / 2 });
-            }
-            rowEl = rowEl.parentElement;
-          }
-          let selected = false;
-          for (const pt of pts.slice(0, 6)) {
-            await cdpClickAt(pt.x, pt.y);
-            await sleep(1200);
-            if (okEnabled()) {
-              selected = true;
-              break;
-            }
-          }
-          if (!selected) overlayLog("未能确认选中态，仍尝试点确定...");
-          const okBtn = findOk();
-          if (okBtn) {
-            const r = okBtn.getBoundingClientRect();
-            await cdpClickAt(r.left + r.width / 2, r.top + r.height / 2);
-            await sleep(1500);
-          }
-          // 验证：弹窗已关闭才算成功
-          const stillOpen = !!(findLeaf() && findOk());
-          overlayLog(stillOpen ? "声明弹窗仍未关闭，请手动处理" : "自主声明已选「个人观点或见解」并确定");
-          return stillOpen ? "fail" : "ok";
-        } catch (e) {
-          overlayLog("自主声明处理异常：" + (e && e.message ? e.message : e));
-          return "fail";
-        }
-      };
+      // 自主声明改由后台 CDP 全程处理（选中→确定→验证关闭）：
+      // v0.6.5 的「点击后读 DOM」判断在内容脚本侧不可靠，弹窗留在了页面上。
+      // 这里不再处理声明，只保留保存权限的页面内设置
 
       if (videoDataURL && videoInput) {
         // 视频自动上传：最多 3 次提交，每次最多等 60 秒校验（抖音异步处理慢）。
@@ -1874,21 +1783,20 @@
           // 自动设计封面：上传合成视频同款标题封面图，随后处理横封面弹窗
           const coverOk = await autoUploadCover();
           const hCover = await handleLandscapeCover();
-          // 保存权限不允许 + 自主声明选「个人观点或见解」
+          // 保存权限不允许（自主声明由后台 CDP 在填充结束后统一处理）
           const permOk = await setSavePermission();
-          const declOk = await setDeclaration();
 
           say(
             "填充完成：" + baseCaption.length + " 字描述 + " + tagKws.length + " 个话题" +
             (nameOk ? " + 作品名称" : "") + (coverOk ? " + 封面" : "") +
             (hCover === "ok" ? " + 横封面" : hCover === "skip" ? "（横封面跳过）" : "") +
-            (permOk ? " + 保存权限不允许" : "") + (declOk === "ok" ? " + 自主声明" : "")
+            (permOk ? " + 保存权限不允许" : "")
           );
           return {
             ok: true,
             method: "douyin-video",
             caption: safeCaption, // 供后台 CDP 描述修复使用（含话题文本兜底）
-            message: `短视频已自动上传并校验通过（${imgs.length} 个画面串成，约 ${Math.round(imgs.length * 2.5)} 秒，含背景音乐），MP4 已下载到「下载」目录可试播；描述已填并插入 ${tagKws.length} 个话题${nameOk ? "、作品名称已填" : ""}${coverOk ? "、竖封面已自动上传" : "、竖封面请手动确认"}${hCover === "ok" ? "、横封面已自动设置" : hCover === "skip" ? "、横封面弹窗已跳过" : ""}${permOk ? "、保存权限已设为不允许" : "、保存权限请手动设置"}${declOk === "ok" ? "、自主声明已选个人观点" : "、自主声明请手动确认"}；请确认后手动点击发布`,
+            message: `短视频已自动上传并校验通过（${imgs.length} 个画面串成，约 ${Math.round(imgs.length * 2.5)} 秒，含背景音乐），MP4 已下载到「下载」目录可试播；描述已填并插入 ${tagKws.length} 个话题${nameOk ? "、作品名称已填" : ""}${coverOk ? "、竖封面已自动上传" : "、竖封面请手动确认"}${hCover === "ok" ? "、横封面已自动设置" : hCover === "skip" ? "、横封面弹窗已跳过" : ""}${permOk ? "、保存权限已设为不允许" : "、保存权限请手动设置"}；自主声明将由后台真实点击选「个人观点」并关闭；请确认后手动点击发布`,
           };
         }
         // 上传始终未通过：不降级图文（用户要视频作品）。描述与话题照常填充，
@@ -1943,7 +1851,7 @@
 
   // ---------- 运行入口 ----------
   // 适配器版本号：附在每条结果消息里，用于确认页面运行的是哪一版代码
-  const ADAPTER_VERSION = "0.6.5";
+  const ADAPTER_VERSION = "0.6.6";
 
   // 页面内诊断浮层：每步与报错实时显示在页面左上角（黑底绿字），
   // 远程调试时直接读 DOM 即可知道卡在哪一步，不依赖弹窗日志

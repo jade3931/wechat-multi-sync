@@ -464,6 +464,132 @@ async function cdpFixDouyinDesc(tabId, caption) {
   }
 }
 
+// ---------- 抖音自主声明：CDP 全程处理 ----------
+// v0.6.5 教训：内容脚本「点击后读 DOM」的判断不可靠，弹窗留在页面上。
+// 这里在后台一次 attach 内完成：快照 → 真实点击选中 → 对比 DOM 确认选中
+// → 点确定 → 验证弹窗关闭，每一步都有 DOM 证据
+const DY_DECL_SNAP = `(function(){
+  const TEXT = "内容为个人观点或见解";
+  const vis = (e) => e && e.getBoundingClientRect().width > 0;
+  const leaf = Array.from(document.querySelectorAll("div, span, p, label, li"))
+    .find(function(e){ return e.children.length === 0 && (e.textContent||"").trim() === TEXT && vis(e); }) || null;
+  if (!leaf) return { found: false };
+  const lr = leaf.getBoundingClientRect();
+  var row = null, rowRect = null, rowCls = "";
+  var el = leaf.parentElement;
+  for (var i = 0; i < 4 && el; i++) {
+    var rr = el.getBoundingClientRect();
+    if (rr.height > 30 && rr.height < 140) { row = el; rowRect = rr; rowCls = el.className || ""; break; }
+    el = el.parentElement;
+  }
+  var radio = row && row.querySelector ? row.querySelector('input[type="radio"]') : null;
+  var ok = Array.from(document.querySelectorAll("button, div, span"))
+    .find(function(e){ return e.children.length === 0 && (e.textContent||"").trim() === "确定" &&
+      e.getBoundingClientRect().width > 40 && e.getBoundingClientRect().height > 20; }) || null;
+  return {
+    found: true,
+    leaf: { x: lr.left + lr.width/2, y: lr.top + lr.height/2 },
+    row: rowRect ? {
+      left: { x: rowRect.left + 20, y: rowRect.top + rowRect.height/2 },
+      center: { x: rowRect.left + rowRect.width/2, y: rowRect.top + rowRect.height/2 }
+    } : null,
+    rowCls: rowCls + "",
+    radioChecked: radio ? !!radio.checked : null,
+    ok: ok ? (function(){
+      var or = ok.getBoundingClientRect();
+      var b = ok.closest("button") || ok;
+      return {
+        x: or.left + or.width/2, y: or.top + or.height/2,
+        disabled: !!(b.disabled || b.getAttribute("aria-disabled") === "true" || /disabled/i.test(b.className || ""))
+      };
+    })() : null
+  };
+})()`;
+
+async function cdpFixDeclaration(tabId) {
+  const target = { tabId };
+  let attached = false;
+  const evalJs = async (expr) => {
+    const res = await chrome.debugger.sendCommand(target, "Runtime.evaluate", {
+      expression: expr,
+      returnByValue: true,
+      awaitPromise: true,
+    });
+    return res && res.result ? res.result.value : null;
+  };
+  const mouseClick = async (x, y) => {
+    const opts = { x: Math.round(x), y: Math.round(y), button: "left", clickCount: 1 };
+    await chrome.debugger.sendCommand(target, "Input.dispatchMouseEvent", { type: "mousePressed", ...opts });
+    await chrome.debugger.sendCommand(target, "Input.dispatchMouseEvent", { type: "mouseReleased", ...opts });
+  };
+  const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+  try {
+    await chrome.debugger.attach(target, "1.3");
+    attached = true;
+    let s = await evalJs(DY_DECL_SNAP);
+    if (!s || !s.found) {
+      // 弹窗没开：合成事件尝试点「自主声明」入口打开（真实点击由下一步接管）
+      await evalJs(`(function(){
+        var el = Array.from(document.querySelectorAll("div, span, button, li, [role=button]")).find(function(e){
+          return e.children.length === 0 && (e.textContent||"").trim() === "自主声明" && e.getBoundingClientRect().width > 0;
+        });
+        if (!el) return false;
+        var t = el.closest("[role=button], button, li, label, div") || el;
+        ["pointerdown","mousedown","pointerup","mouseup","click"].forEach(function(ty){
+          try { t.dispatchEvent(new MouseEvent(ty, {bubbles:true, cancelable:true})); } catch(e){}
+        });
+        try { t.click(); } catch(e){}
+        return true;
+      })()`);
+      await sleepMs(1800);
+      s = await evalJs(DY_DECL_SNAP);
+      if (!s || !s.found) {
+        return { ok: true, note: "自主声明弹窗未出现，跳过" };
+      }
+    }
+    // 依次真实点击候选点（文字中心 → 行左圆点 → 行中心），每次点击后
+    // 对比行 class / radio 状态判断是否真选中；绝不乱点其他选项行
+    const sig = (st) => st.rowCls + "|" + (st.radioChecked === null ? "" : st.radioChecked);
+    const before = sig(s);
+    const pts = [s.leaf, s.row && s.row.left, s.row && s.row.center].filter(Boolean);
+    let selected = false;
+    for (const pt of pts) {
+      await mouseClick(pt.x, pt.y);
+      await sleepMs(1000);
+      const s2 = await evalJs(DY_DECL_SNAP);
+      if (!s2 || !s2.found) break;
+      s = s2;
+      if (sig(s2) !== before || (s2.ok && !s2.ok.disabled)) {
+        selected = true;
+        break;
+      }
+    }
+    // 点确定直到弹窗关闭（最多 3 次），关闭以「选项元素不可见」为准
+    let closed = false;
+    for (let i = 0; i < 3 && !closed; i++) {
+      if (s && s.ok) {
+        await mouseClick(s.ok.x, s.ok.y);
+        await sleepMs(1400);
+      }
+      const s3 = await evalJs(DY_DECL_SNAP);
+      if (!s3 || !s3.found) closed = true;
+      else s = s3;
+    }
+    return {
+      ok: true,
+      note: closed
+        ? "已选「个人观点或见解」并确定关闭" + (selected ? "" : "（选中态未确认）")
+        : "弹窗未能关闭，请手动处理",
+    };
+  } catch (e) {
+    return { ok: true, note: "自主声明处理异常：" + e.message + "，请手动确认" };
+  } finally {
+    if (attached) {
+      try { await chrome.debugger.detach(target); } catch (e) {}
+    }
+  }
+}
+
 async function publishToPlatform(platformId, payload) {
   const platform = PLATFORMS[platformId];
   if (!platform) return { ok: false, message: "未知平台" };
@@ -501,6 +627,12 @@ async function publishToPlatform(platformId, payload) {
     if (platformId === "douyin" && r && r.caption) {
       const fix = await cdpFixDouyinDesc(tab.id, r.caption);
       if (r.message) r.message = `描述检查：${fix.reason}；` + r.message;
+    }
+    // 抖音自主声明：填充结束后弹窗往往还开着——后台 CDP 选「个人观点
+    // 或见解」并点确定关闭，验证弹窗真的关掉才报成功
+    if (platformId === "douyin" && r && r.ok) {
+      const decl = await cdpFixDeclaration(tab.id);
+      if (r.message) r.message = `自主声明：${decl.note}；` + r.message;
     }
     return r || { ok: false, message: "适配器无返回" };
   } catch (e) {
