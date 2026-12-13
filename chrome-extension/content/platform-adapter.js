@@ -628,6 +628,10 @@
   // 纯 PCM 合成轻音乐 BGM（WebCodecs MediaStreamTrackGenerator + AudioData）：
   // 不经过 AudioContext，因此不受浏览器自动播放策略限制——扩展开的页签
   // 没有用户手势也能全自动出声。C→G→Am→F 琶音 + 低八度衬底，音量 0.12 很轻
+  // 注意：必须用 48000Hz——MediaRecorder 的 Opus 编码器固定 48k，44.1k 会经
+  // 重采样产生损坏的 Opus 包（ffprobe 实测 "Error parsing Opus packet header"，
+  // 抖音也因此拒收）。音乐数据写完后持续补写静音，保证音轨与画面等长、
+  // track 在整个录制期间保持 live（提前 close 会破坏 webm 封装）
   function createBgmStream(durationSec) {
     try {
       if (
@@ -637,7 +641,7 @@
         overlayLog("BGM：环境不支持 MediaStreamTrackGenerator，本次无声");
         return null;
       }
-      const SR = 44100;
+      const SR = 48000;
       const gen = new MediaStreamTrackGenerator({ kind: "audio" });
       const writer = gen.writable.getWriter();
       const chords = [
@@ -668,25 +672,24 @@
         }
         return data;
       };
-      // 按实时节奏推进写入（略快于实时 ~15%，防 MediaRecorder 侧欠载）
+      // 按实时节奏推进写入（略快于实时 ~15%，防 MediaRecorder 侧欠载）；
+      // 音乐段写完后持续补写静音直到 stop()，保证音轨不提前结束
       const feed = async () => {
         const CHUNK = 4096;
-        while (framePos < totalFrames && !stopped) {
-          const n = Math.min(CHUNK, totalFrames - framePos);
+        while (!stopped) {
+          const isMusic = framePos < totalFrames;
+          const frames = isMusic ? Math.min(CHUNK, totalFrames - framePos) : CHUNK;
           const ad = new AudioData({
             format: "f32-planar",
             sampleRate: SR,
-            numberOfFrames: n,
+            numberOfFrames: frames,
             numberOfChannels: 1,
             timestamp: Math.round((framePos / SR) * 1e6),
-            data: genChunk(framePos, n),
+            data: isMusic ? genChunk(framePos, frames) : new Float32Array(frames),
           });
           await writer.write(ad);
-          framePos += n;
-          await sleep((n / SR) * 1000 * 0.85);
-        }
-        if (!stopped) {
-          try { await writer.close(); } catch (e) {}
+          framePos += frames;
+          await sleep((frames / SR) * 1000 * 0.85);
         }
       };
       feed().catch(() => {});
@@ -839,11 +842,37 @@
       return { dataUrl, blob };
     };
 
-    // 先带 BGM 录制（WebCodecs 纯 PCM 合成，无需用户手势，全自动）；
-    // 失败自动降级为无音轨重录一次
+    // 带音轨录制后在页面内解码自检：MediaRecorder 偶发产生损坏的 Opus 流
+    //（抖音会因此拒收整个视频，页面上传区变回空白）。校验失败自动降级
+    // 无声重录，保证上传出去的文件一定有效
+    const validateBlob = async (blob) => {
+      try {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return true; // 无法验证的环境放行
+        const ac = new AC();
+        try {
+          await ac.decodeAudioData(await blob.arrayBuffer());
+          return true;
+        } catch (e) {
+          overlayLog("音频解码校验失败：" + e.message);
+          return false;
+        } finally {
+          try { ac.close(); } catch (e2) {}
+        }
+      } catch (e) {
+        return true;
+      }
+    };
+
     let result = await recordOnce(true);
+    if (result) {
+      const audioOk = await validateBlob(result.blob);
+      if (!audioOk) {
+        overlayLog("带音轨录制产出损坏（自动重录无声版）...");
+        result = null;
+      }
+    }
     if (!result) {
-      overlayLog("带音轨录制失败，降级为无音轨重录...");
       result = await recordOnce(false);
     }
     clearInterval(hb);
@@ -1636,9 +1665,19 @@
 
       if (videoDataURL && videoInput) {
         const n = await uploadImages(videoInput, [videoDataURL], 1);
+        // 上传后抖音还会异步校验：文件无效会被移除、上传区恢复「点击上传」。
+        // 持续确认视频真的被接受，否则降级图文——绝不留下空上传区
+        let accepted = false;
         if (n) {
-          say("视频已上传，等待转码与填充描述...");
-          await sleep(10000); // 等视频转码处理
+          say("视频文件已提交，等待抖音校验...");
+          for (let i = 0; i < 3 && !accepted; i++) {
+            await sleep(5000);
+            accepted = !qVisible(['input[type="file"][accept*="video"]']);
+            if (!accepted) overlayLog("抖音尚未接受视频（第 " + (i + 1) + " 次检查）...");
+          }
+        }
+        if (accepted) {
+          say("视频已被抖音接受，开始填充描述与作品名称...");
           // 描述框优先可见元素，避免粘进隐藏编辑器
           const descSelector = () =>
             qVisible([
@@ -1678,7 +1717,7 @@
       }
 
       // 降级：图文模式（封面 + 长图，不发视频）
-      say("视频录制不可用，降级为图文模式（上传封面 + 长图）...");
+      say("视频录制不可用或被抖音拒收，降级为图文模式（上传封面 + 长图）...");
       clickByText(["图文"]);
       await sleep(2000);
       const fileInput = await waitFor(
@@ -1716,7 +1755,7 @@
 
   // ---------- 运行入口 ----------
   // 适配器版本号：附在每条结果消息里，用于确认页面运行的是哪一版代码
-  const ADAPTER_VERSION = "0.5.8";
+  const ADAPTER_VERSION = "0.5.9";
 
   // 页面内诊断浮层：每步与报错实时显示在页面左上角（黑底绿字），
   // 远程调试时直接读 DOM 即可知道卡在哪一步，不依赖弹窗日志
