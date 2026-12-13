@@ -687,13 +687,36 @@ async function cdpFixDeclaration(tabId) {
     }
     return { handled: true, selected };
   };
-  // 弹窗没开时：在各 frame 里用合成事件点「自主声明」入口尝试打开
+  // 弹窗没开时：找「自主声明/添加声明/作品声明/声明」入口，先 CDP 真实点击
+  // （抖音组件忽略合成事件），失败再合成事件兜底
   const tryOpenEntry = async (tgt) => {
     try {
-      return await evalOn(tgt, `(function(){
-        var el = Array.from(document.querySelectorAll("div, span, button, li, [role=button]")).find(function(e){
-          return e.children.length === 0 && (e.textContent||"").trim() === "自主声明" && e.getBoundingClientRect().width > 0;
-        });
+      const pt = await evalOn(tgt, `(function(){
+        var names = ["自主声明", "添加声明", "作品声明", "声明"];
+        var el = null;
+        for (var i = 0; i < names.length; i++) {
+          el = Array.from(document.querySelectorAll("span, div, button, li")).find(function(e){
+            return e.children.length === 0 && (e.textContent||"").trim() === names[i] && e.getBoundingClientRect().width > 0;
+          });
+          if (el) break;
+        }
+        if (!el) return null;
+        var r = el.getBoundingClientRect();
+        return { x: r.left + r.width/2, y: r.top + r.height/2 };
+      })()`);
+      if (pt && pt.x) {
+        await mouseClickOn(tgt, pt.x, pt.y);
+        return true;
+      }
+      return !!(await evalOn(tgt, `(function(){
+        var names = ["自主声明", "添加声明", "作品声明", "声明"];
+        var el = null;
+        for (var i = 0; i < names.length; i++) {
+          el = Array.from(document.querySelectorAll("div, span, button, li, [role=button]")).find(function(e){
+            return e.children.length === 0 && (e.textContent||"").trim() === names[i] && e.getBoundingClientRect().width > 0;
+          });
+          if (el) break;
+        }
         if (!el) return false;
         var t = el.closest("[role=button], button, li, label, div") || el;
         ["pointerdown","mousedown","pointerup","mouseup","click"].forEach(function(ty){
@@ -701,7 +724,7 @@ async function cdpFixDeclaration(tabId) {
         });
         try { t.click(); } catch(e){}
         return true;
-      })()`);
+      })()`));
     } catch (e) {
       return false;
     }
@@ -709,11 +732,11 @@ async function cdpFixDeclaration(tabId) {
   try {
     await chrome.debugger.attach(mainTarget, "1.3");
     attached = true;
-    // 弹窗可能在填充结束数秒后才自动弹出：总共轮询约 24 秒
+    // 弹窗可能在填充结束后较久才自动弹出：总共轮询约 60 秒
     let handled = false;
     let selected = false;
     let where = "";
-    for (let round = 0; round < 6 && !closed; round++) {
+    for (let round = 0; round < 15 && !closed; round++) {
       const frames = await collectFrames();
       for (const f of frames) {
         const tgt = await usableTarget(f);
@@ -730,11 +753,13 @@ async function cdpFixDeclaration(tabId) {
       }
       if (handled) break;
       if (round === 0) await diag("后台声明：弹窗未找到，等待其自动弹出并重试...");
-      if (round === 2) {
+      if (round >= 1) {
+        // 每轮都尝试点开声明入口（CDP 真实点击优先）
         for (const f of frames) {
           const tgt = await usableTarget(f);
           if (tgt) await tryOpenEntry(tgt);
         }
+        await sleepMs(1500);
       }
       await sleepMs(4000);
     }
