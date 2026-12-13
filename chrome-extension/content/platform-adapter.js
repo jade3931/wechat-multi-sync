@@ -1682,6 +1682,100 @@
         }
       };
 
+      // 保存权限 → 不允许（扩展信息区）：定位「保存权限」标签，在其附近
+      // 容器里点「不允许」选项；找不到时兜底全局匹配，绝不误报成功
+      const setSavePermission = async () => {
+        try {
+          const findDeny = (root) =>
+            Array.from((root || document).querySelectorAll("div, span, button, label")).find(
+              (e) =>
+                e.children.length === 0 &&
+                (e.textContent || "").trim() === "不允许" &&
+                e.getBoundingClientRect().width > 0
+            );
+          const label = Array.from(document.querySelectorAll("div, span, label")).find(
+            (e) =>
+              e.children.length === 0 &&
+              (e.textContent || "").trim() === "保存权限" &&
+              e.getBoundingClientRect().width > 0
+          );
+          if (label) {
+            let container = label.parentElement;
+            for (let up = 0; up < 4 && container; up++) {
+              const opt = findDeny(container);
+              if (opt && !opt.contains(label)) {
+                realClick(opt.closest("label, div, button") || opt);
+                await sleep(600);
+                overlayLog("保存权限已设为「不允许」");
+                return true;
+              }
+              container = container.parentElement;
+            }
+          }
+          const opt = findDeny(document);
+          if (opt) {
+            realClick(opt.closest("label, div, button") || opt);
+            await sleep(600);
+            overlayLog("保存权限已设为「不允许」（全局匹配）");
+            return true;
+          }
+          overlayLog("未找到「不允许」选项，请手动设置保存权限");
+          return false;
+        } catch (e) {
+          overlayLog("保存权限设置异常：" + (e && e.message ? e.message : e));
+          return false;
+        }
+      };
+
+      // 自主声明 → 选「内容为个人观点或见解」并点确定。
+      // 声明弹窗可能已自动弹出；没弹出时先点「自主声明」入口打开
+      const setDeclaration = async () => {
+        const RADIO_TEXT = "内容为个人观点或见解";
+        const findRow = () =>
+          Array.from(document.querySelectorAll("div, label, li, span")).find(
+            (e) =>
+              (e.textContent || "").includes(RADIO_TEXT) &&
+              (e.textContent || "").trim().length < RADIO_TEXT.length + 6 &&
+              e.getBoundingClientRect().width > 0
+          );
+        try {
+          let row = findRow();
+          if (!row) {
+            if (!clickByText(["自主声明"])) return "none";
+            await sleep(1500);
+            row = findRow();
+          }
+          if (!row) {
+            overlayLog("自主声明弹窗未出现，跳过");
+            return "none";
+          }
+          say("自主声明：选择「个人观点或见解」...");
+          const target = row.closest("label, li") || row;
+          realClick(target);
+          // 若行内有原生 radio，直接置选中并派发事件
+          const input =
+            target.querySelector('input[type="radio"]') ||
+            (row.closest("label, li") || row.parentElement || row).querySelector('input[type="radio"]');
+          if (input) {
+            input.checked = true;
+            input.dispatchEvent(new Event("input", { bubbles: true }));
+            input.dispatchEvent(new Event("change", { bubbles: true }));
+          }
+          await sleep(1000);
+          // 确认弹窗
+          const okBtn = findButtonByText(["确定", "确认"]);
+          if (okBtn) {
+            realClick(okBtn);
+            await sleep(1200);
+          }
+          overlayLog("自主声明已选「个人观点或见解」");
+          return "ok";
+        } catch (e) {
+          overlayLog("自主声明处理异常：" + (e && e.message ? e.message : e));
+          return "fail";
+        }
+      };
+
       if (videoDataURL && videoInput) {
         // 视频自动上传：最多 3 次提交，每次最多等 60 秒校验（抖音异步处理慢）。
         // 接受信号：上传面板消失，或出现视频预览元素
@@ -1734,17 +1828,21 @@
           // 自动设计封面：上传合成视频同款标题封面图，随后处理横封面弹窗
           const coverOk = await autoUploadCover();
           const hCover = await handleLandscapeCover();
+          // 保存权限不允许 + 自主声明选「个人观点或见解」
+          const permOk = await setSavePermission();
+          const declOk = await setDeclaration();
 
           say(
             "填充完成：" + baseCaption.length + " 字描述 + " + tagKws.length + " 个话题" +
             (nameOk ? " + 作品名称" : "") + (coverOk ? " + 封面" : "") +
-            (hCover === "ok" ? " + 横封面" : hCover === "skip" ? "（横封面跳过）" : "")
+            (hCover === "ok" ? " + 横封面" : hCover === "skip" ? "（横封面跳过）" : "") +
+            (permOk ? " + 保存权限不允许" : "") + (declOk === "ok" ? " + 自主声明" : "")
           );
           return {
             ok: true,
             method: "douyin-video",
             caption: safeCaption, // 供后台 CDP 描述修复使用（含话题文本兜底）
-            message: `短视频已自动上传并校验通过（${imgs.length} 个画面串成，约 ${Math.round(imgs.length * 2.5)} 秒，含背景音乐），MP4 已下载到「下载」目录可试播；描述已填并插入 ${tagKws.length} 个话题${nameOk ? "、作品名称已填" : ""}${coverOk ? "、竖封面已自动上传" : "、竖封面请手动确认"}${hCover === "ok" ? "、横封面已自动设置" : hCover === "skip" ? "、横封面弹窗已跳过" : ""}；请确认后手动点击发布`,
+            message: `短视频已自动上传并校验通过（${imgs.length} 个画面串成，约 ${Math.round(imgs.length * 2.5)} 秒，含背景音乐），MP4 已下载到「下载」目录可试播；描述已填并插入 ${tagKws.length} 个话题${nameOk ? "、作品名称已填" : ""}${coverOk ? "、竖封面已自动上传" : "、竖封面请手动确认"}${hCover === "ok" ? "、横封面已自动设置" : hCover === "skip" ? "、横封面弹窗已跳过" : ""}${permOk ? "、保存权限已设为不允许" : "、保存权限请手动设置"}${declOk === "ok" ? "、自主声明已选个人观点" : "、自主声明请手动确认"}；请确认后手动点击发布`,
           };
         }
         // 上传始终未通过：不降级图文（用户要视频作品）。描述与话题照常填充，
@@ -1799,7 +1897,7 @@
 
   // ---------- 运行入口 ----------
   // 适配器版本号：附在每条结果消息里，用于确认页面运行的是哪一版代码
-  const ADAPTER_VERSION = "0.6.3";
+  const ADAPTER_VERSION = "0.6.4";
 
   // 页面内诊断浮层：每步与报错实时显示在页面左上角（黑底绿字），
   // 远程调试时直接读 DOM 即可知道卡在哪一步，不依赖弹窗日志
