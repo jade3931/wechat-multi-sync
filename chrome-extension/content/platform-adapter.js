@@ -209,11 +209,18 @@
   // 失败则清空重试 → execCommand 兜底。sels 用于编辑器重挂载后重新定位。
   // CDP 真实输入正文兜底：合成 paste/execCommand 被编辑器忽略（CSDN/掘金/百家号
   // 实测）时，用真实鼠标点击聚焦 → 全选替换 → Input.insertText（同真实键盘）
-  async function cdpFillElement(el, text, minLen) {
+  async function cdpFillElement(el, text, minLen, frameEl) {
     const r = el.getBoundingClientRect();
-    if (!r || r.width <= 0 || r.height <= 0) return null;
-    const cx = r.left + Math.min(r.width / 2, 300);
-    const cy = r.top + Math.min(r.height / 2, 150);
+    // 编辑器在 iframe 里时，坐标要加上 iframe 相对视口的偏移
+    let ox = 0, oy = 0;
+    if (frameEl) {
+      const fr = frameEl.getBoundingClientRect();
+      ox = fr.left;
+      oy = fr.top;
+    }
+    if (!r || (r.width <= 0 && !frameEl)) return null;
+    const cx = ox + r.left + Math.min(r.width / 2, 300);
+    const cy = oy + r.top + Math.min(r.height / 2, 150);
     const res = await new Promise((resolve) => {
       try {
         chrome.runtime.sendMessage(
@@ -918,23 +925,30 @@
         ".editor-content[contenteditable='true']",
         "div[contenteditable='true']",
       ];
-      const editor = await waitFor(() => qVisible(sels) || q(sels), 10000);
-      if (editor) {
-        let m = await fillCodeEditor(
-          editor,
-          p.markdown,
-          [
-            ".editor__inner[contenteditable='true']",
-            ".cm-content[contenteditable='true']",
-            ".CodeMirror textarea",
-            ".editor-content[contenteditable='true']",
-          ]
-        );
+      // 编辑器可能在同源 iframe 里（实测 CSDN 主文档无编辑框、2 个 iframe）
+      const findEditor = () => {
+        const main = qVisible(sels) || q(sels);
+        if (main) return { el: main };
+        for (const f of document.querySelectorAll("iframe")) {
+          try {
+            const d = f.contentDocument;
+            if (!d) continue;
+            const hit = Array.from(d.querySelectorAll(sels.join(","))).find(
+              (e) => e.getBoundingClientRect().width > 0
+            );
+            if (hit) return { el: hit, frame: f };
+          } catch (e) { /* 跨域 iframe 忽略 */ }
+        }
+        return null;
+      };
+      const found = await waitFor(findEditor, 10000);
+      if (found && found.el) {
+        let m = await fillCodeEditor(found.el, p.markdown, null);
         // 合成 paste/execCommand 被 CSDN 编辑器忽略（正文空白）→
-        // CDP 真实点击聚焦 + 全选替换 + Input.insertText（同真实键盘）
+        // CDP 真实点击聚焦（含 iframe 坐标偏移）+ 全选替换 + Input.insertText
         if (!m) {
           say("合成粘贴无效，改用 CDP 真实键入正文...");
-          m = await cdpFillEditor(p.markdown, sels);
+          m = await cdpFillElement(found.el, p.markdown, null, found.frame);
         }
         if (m) {
           return { ok: titleOk, method: m, message: titleOk ? "Markdown 已填充（表格/代码块原生支持）" : "正文已填，标题需手动填写" };
@@ -2096,7 +2110,7 @@
 
   // ---------- 运行入口 ----------
   // 适配器版本号：附在每条结果消息里，用于确认页面运行的是哪一版代码
-  const ADAPTER_VERSION = "0.6.16";
+  const ADAPTER_VERSION = "0.6.17";
 
   // 页面内诊断日志：应用户要求不再在页面上显示打印框，仅输出到控制台
   // （F12 → Console 可看完整日志；后台声明阶段会用 CDP Runtime.consoleAPICalled 同步）
