@@ -625,6 +625,54 @@
 
   // 图片序列 → 短视频（webm）：每图约 2.5 秒，带淡入淡出。返回 dataURL
   // 注意：需要页签在前台（background 对抖音页签 active:true），否则定时器被节流
+  // 合成轻音乐 BGM（纯 WebAudio 生成，无版权问题）：
+  // C→G→Am→F 琶音循环 + 低八度衬底，正弦波 + 指数衰减，音量 0.12 很轻
+  function createBgmStream(durationSec) {
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return null;
+      const ac = new AC();
+      const dest = ac.createMediaStreamDestination();
+      const master = ac.createGain();
+      master.gain.value = 0.12;
+      master.connect(dest);
+      const chords = [
+        [261.63, 329.63, 392.0], // C
+        [196.0, 246.94, 293.66], // G
+        [220.0, 261.63, 329.63], // Am
+        [174.61, 220.0, 261.63], // F
+      ];
+      const beat = 0.5;
+      const t0 = ac.currentTime + 0.05;
+      let t = t0;
+      let ci = 0;
+      while (t < t0 + durationSec) {
+        const chord = chords[ci++ % chords.length];
+        for (let n = 0; n < 3; n++) {
+          const notes = [chord[n], chord[(n + 1) % 3] / 2]; // 琶音 + 低八度衬底
+          for (const f of notes) {
+            const osc = ac.createOscillator();
+            const g = ac.createGain();
+            osc.type = "sine";
+            osc.frequency.value = f;
+            g.gain.setValueAtTime(0.0001, t);
+            g.gain.exponentialRampToValueAtTime(0.5, t + 0.02);
+            g.gain.exponentialRampToValueAtTime(0.0001, t + beat * 0.95);
+            osc.connect(g);
+            g.connect(master);
+            osc.start(t);
+            osc.stop(t + beat);
+          }
+          t += beat;
+          if (t >= t0 + durationSec) break;
+        }
+      }
+      return { stream: dest.stream, stop: () => { try { ac.close(); } catch (e) {} } };
+    } catch (e) {
+      return null;
+    }
+  }
+
   async function imagesToVideo(dataUrls, secPerImage = 2.5) {
     if (typeof MediaRecorder === "undefined") return null;
     const imgs = [];
@@ -660,10 +708,22 @@
     };
     drawCover(imgs[0], 1);
 
+    // 心跳保活：录制耗时较长，定期发消息防止 MV3 Service Worker 被挂起
+    //（SW 一旦挂起，填充流程会静默中断——表现为「打开页面没反应」）
+    const hb = setInterval(() => {
+      try { chrome.runtime.sendMessage({ type: "ping" }).catch(() => {}); } catch (e) {}
+    }, 15000);
+
     const stream = canvas.captureStream(30);
-    const mime = MediaRecorder.isTypeSupported("video/webm;codecs=vp9")
-      ? "video/webm;codecs=vp9"
-      : "video/webm";
+    // 混入合成背景音乐（带音轨时编码需含 opus）
+    const bgm = createBgmStream(imgs.length * secPerImage + 1);
+    if (bgm) bgm.stream.getAudioTracks().forEach((tr) => stream.addTrack(tr));
+    const mime =
+      bgm && MediaRecorder.isTypeSupported("video/webm;codecs=vp9,opus")
+        ? "video/webm;codecs=vp9,opus"
+        : MediaRecorder.isTypeSupported("video/webm;codecs=vp9")
+        ? "video/webm;codecs=vp9"
+        : "video/webm";
     const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 4000000 });
     const chunks = [];
     rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
@@ -694,13 +754,25 @@
     }
     rec.stop();
     await stopped;
+    clearInterval(hb);
+    if (bgm) bgm.stop();
     const blob = new Blob(chunks, { type: "video/webm" });
     if (blob.size < 10000) return null; // 录制异常
-    return await new Promise((res) => {
+    const dataUrl = await new Promise((res) => {
       const fr = new FileReader();
       fr.onload = () => res(fr.result);
       fr.readAsDataURL(blob);
     });
+    // 自动下载一份到本地（~/Downloads），供发布前试播确认
+    try {
+      const a = document.createElement("a");
+      a.href = dataUrl;
+      a.download = "douyin-video-preview-" + Date.now() + ".webm";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    } catch (e) {}
+    return dataUrl;
   }
 
   // 百家号/头条通用：按 placeholder 定位正文编辑框，绝不误中标题框或右侧 AI 助手面板。
@@ -1383,7 +1455,16 @@
     // 文案与小红书保持同一生成逻辑（用户要求），仅引导语按视频形态微调；
     // 硬上限 600 字。填充前先清空描述编辑器（防重试叠加导致 1000/1000）
     douyin: async (p) => {
+      // 每步进度上报：弹窗日志实时可见，中断时能定位卡在哪一步
+      const say = (msg) => {
+        try {
+          chrome.runtime
+            .sendMessage({ type: "progress", stage: "fill", message: "抖音：" + msg })
+            .catch(() => {});
+        } catch (e) {}
+      };
       const plain = mdToPlainText(p.markdown);
+      say("生成封面与全文长图...");
       // 画面：设计好的标题封面 + 全文长图（最多 9 页）
       const pages = await generateArticleImages(p.title, plain, 9);
       const imgs = [await generateCoverImage(p.title), ...pages];
@@ -1425,9 +1506,10 @@
       const nameInput = await waitFor(
         () =>
           q([
+            'input[placeholder*="作品标题"]',
             'input[placeholder*="作品名"]',
             'input[placeholder*="名称"]',
-            'textarea[placeholder*="作品名"]',
+            'textarea[placeholder*="作品"]',
           ]),
         4000
       );
@@ -1439,6 +1521,7 @@
       }
 
       // 视频入口（默认页签即「上传视频」）
+      say("上传视频（含背景音乐，约 " + Math.round(imgs.length * 2.5) + " 秒，录制后自动下载一份到下载目录供试播）...");
       clickByText(["上传视频"]);
       await sleep(2000);
       const videoInput = await waitFor(
@@ -1454,6 +1537,7 @@
       if (videoDataURL && videoInput) {
         const n = await uploadImages(videoInput, [videoDataURL], 1);
         if (n) {
+          say("视频已上传，等待转码与填充描述...");
           await sleep(10000); // 等视频转码处理
           const desc = await waitFor(
             () =>
@@ -1467,15 +1551,17 @@
             10000
           );
           const filled = desc ? await fillDesc(desc) : false;
+          say("填充完成：" + safeCaption.length + " 字描述" + (nameOk ? " + 作品名称" : ""));
           return {
             ok: true,
             method: "douyin-video",
-            message: `短视频已上传（${imgs.length} 个画面串成，约 ${Math.round(imgs.length * 2.5)} 秒），描述 ${safeCaption.length} 字（≤600 上限）${nameOk ? "、作品名称已填" : ""}${filled ? "并填充完成" : "填充失败请手动粘贴"}，请确认后手动点击发布`,
+            message: `短视频已上传（${imgs.length} 个画面串成，约 ${Math.round(imgs.length * 2.5)} 秒，已合成背景音乐），视频已自动下载到「下载」目录可先试播；描述 ${safeCaption.length} 字（≤600 上限）${nameOk ? "、作品名称已填" : ""}${filled ? "并填充完成" : "填充失败请手动粘贴"}，请确认后手动点击发布`,
           };
         }
       }
 
       // 降级：图文模式（封面 + 长图，不发视频）
+      say("视频录制不可用，降级为图文模式（上传封面 + 长图）...");
       clickByText(["图文"]);
       await sleep(2000);
       const fileInput = await waitFor(
@@ -1512,7 +1598,7 @@
 
   // ---------- 运行入口 ----------
   // 适配器版本号：附在每条结果消息里，用于确认页面运行的是哪一版代码
-  const ADAPTER_VERSION = "0.5.0";
+  const ADAPTER_VERSION = "0.5.1";
 
   async function runFill(platformId, payload, retries, phase) {
     retries = retries || 3;
