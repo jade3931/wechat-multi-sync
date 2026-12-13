@@ -507,35 +507,116 @@ const DY_DECL_SNAP = `(function(){
 })()`;
 
 async function cdpFixDeclaration(tabId) {
-  const target = { tabId };
+  const mainTarget = { tabId };
   let attached = false;
   let closed = false; // 弹窗是否成功关闭（finally 里也要用，须提到 try 外）
-  const evalJs = async (expr) => {
-    const res = await chrome.debugger.sendCommand(target, "Runtime.evaluate", {
+  const frameTargets = []; // 额外 attach 的 frame 目标，finally 统一释放
+  const evalOn = async (tgt, expr) => {
+    const res = await chrome.debugger.sendCommand(tgt, "Runtime.evaluate", {
       expression: expr,
       returnByValue: true,
       awaitPromise: true,
     });
     return res && res.result ? res.result.value : null;
   };
-  const mouseClick = async (x, y) => {
+  const mouseClickOn = async (tgt, x, y) => {
     const opts = { x: Math.round(x), y: Math.round(y), button: "left", clickCount: 1 };
-    await chrome.debugger.sendCommand(target, "Input.dispatchMouseEvent", { type: "mousePressed", ...opts });
-    await chrome.debugger.sendCommand(target, "Input.dispatchMouseEvent", { type: "mouseReleased", ...opts });
+    await chrome.debugger.sendCommand(tgt, "Input.dispatchMouseEvent", { type: "mousePressed", ...opts });
+    await chrome.debugger.sendCommand(tgt, "Input.dispatchMouseEvent", { type: "mouseReleased", ...opts });
   };
   const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+  // 诊断写入页面左上角浮层（截图即可看到后台阶段的每一步）
+  const diag = async (msg) => {
+    const safe = String(msg).replace(/['\\]/g, "\\$&");
+    try {
+      await evalOn(
+        mainTarget,
+        "(function(){ var el = document.getElementById('__wms_overlay'); if (!el) return false; el.textContent += '\\n[后台] " +
+          safe +
+          "'; return true; })()"
+      );
+    } catch (e) {}
+  };
   // 成功后移除页面左上角的诊断浮层（用户要求：确定成功即清掉打印框）
-  const removeOverlay = () =>
-    evalJs(
-      `(function(){ var el = document.getElementById("__wms_overlay"); if (el) el.remove(); return true; })()`
-    );
-  try {
-    await chrome.debugger.attach(target, "1.3");
-    attached = true;
-    let s = await evalJs(DY_DECL_SNAP);
-    if (!s || !s.found) {
-      // 弹窗没开：合成事件尝试点「自主声明」入口打开（真实点击由下一步接管）
-      await evalJs(`(function(){
+  const removeOverlay = async () => {
+    try {
+      await evalOn(
+        mainTarget,
+        `(function(){ var el = document.getElementById("__wms_overlay"); if (el) el.remove(); return true; })()`
+      );
+    } catch (e) {}
+  };
+  // 声明弹窗可能渲染在 iframe 里（v0.6.6 只查主 frame，找不到就误判
+  // 「未出现」跳过）——收集主页面 + 所有已附加的 iframe 调试目标
+  const collectFrames = async () => {
+    const list = [{ tgt: mainTarget, label: "主页面" }];
+    try {
+      const t = await chrome.debugger.sendCommand(mainTarget, "Target.getTargets", {});
+      for (const ti of t.targetInfos || []) {
+        if (ti.type === "iframe" && ti.attached) {
+          list.push({ tgt: { targetId: ti.targetId }, label: "iframe(" + (ti.url || "").slice(0, 40) + ")" });
+        }
+      }
+    } catch (e) {}
+    return list;
+  };
+  // 取得某个 frame 上可用的目标（未附加则附加并记录，finally 统一释放）
+  const usableTarget = async (item) => {
+    try {
+      await chrome.debugger.sendCommand(item.tgt, "Runtime.evaluate", {
+        expression: "1",
+        returnByValue: true,
+      });
+      return item.tgt;
+    } catch (e) {
+      try {
+        await chrome.debugger.attach(item.tgt, "1.3");
+        frameTargets.push(item.tgt);
+        return item.tgt;
+      } catch (e2) {
+        return null;
+      }
+    }
+  };
+  // 在一个 frame 里完成：快照 → 逐候选点真实点击 → DOM 对比确认选中
+  // → 点确定 → 验证弹窗关闭；返回 { handled, selected }
+  const tryFixInFrame = async (tgt) => {
+    let s = await evalOn(tgt, DY_DECL_SNAP);
+    if (!s || !s.found) return { handled: false, selected: false };
+    const sig = (st) => st.rowCls + "|" + (st.radioChecked === null ? "" : st.radioChecked);
+    const before = sig(s);
+    const pts = [s.leaf, s.row && s.row.left, s.row && s.row.center].filter(Boolean);
+    let selected = false;
+    for (const pt of pts) {
+      await mouseClickOn(tgt, pt.x, pt.y);
+      await sleepMs(1000);
+      const s2 = await evalOn(tgt, DY_DECL_SNAP);
+      if (!s2 || !s2.found) {
+        closed = true;
+        return { handled: true, selected: true };
+      }
+      s = s2;
+      if (sig(s2) !== before || (s2.ok && !s2.ok.disabled)) {
+        selected = true;
+        break;
+      }
+    }
+    // 点确定直到弹窗关闭（最多 3 次），关闭以「选项元素不可见」为准
+    for (let i = 0; i < 3 && !closed; i++) {
+      if (s && s.ok) {
+        await mouseClickOn(tgt, s.ok.x, s.ok.y);
+        await sleepMs(1400);
+      }
+      const s3 = await evalOn(tgt, DY_DECL_SNAP);
+      if (!s3 || !s3.found) closed = true;
+      else s = s3;
+    }
+    return { handled: true, selected };
+  };
+  // 弹窗没开时：在各 frame 里用合成事件点「自主声明」入口尝试打开
+  const tryOpenEntry = async (tgt) => {
+    try {
+      return await evalOn(tgt, `(function(){
         var el = Array.from(document.querySelectorAll("div, span, button, li, [role=button]")).find(function(e){
           return e.children.length === 0 && (e.textContent||"").trim() === "自主声明" && e.getBoundingClientRect().width > 0;
         });
@@ -547,54 +628,66 @@ async function cdpFixDeclaration(tabId) {
         try { t.click(); } catch(e){}
         return true;
       })()`);
-      await sleepMs(1800);
-      s = await evalJs(DY_DECL_SNAP);
-      if (!s || !s.found) {
-        removeOverlay();
-        return { ok: true, note: "自主声明弹窗未出现，跳过" };
-      }
+    } catch (e) {
+      return false;
     }
-    // 依次真实点击候选点（文字中心 → 行左圆点 → 行中心），每次点击后
-    // 对比行 class / radio 状态判断是否真选中；绝不乱点其他选项行
-    const sig = (st) => st.rowCls + "|" + (st.radioChecked === null ? "" : st.radioChecked);
-    const before = sig(s);
-    const pts = [s.leaf, s.row && s.row.left, s.row && s.row.center].filter(Boolean);
+  };
+  try {
+    await chrome.debugger.attach(mainTarget, "1.3");
+    attached = true;
+    // 弹窗可能在填充结束数秒后才自动弹出：总共轮询约 24 秒
+    let handled = false;
     let selected = false;
-    for (const pt of pts) {
-      await mouseClick(pt.x, pt.y);
-      await sleepMs(1000);
-      const s2 = await evalJs(DY_DECL_SNAP);
-      if (!s2 || !s2.found) break;
-      s = s2;
-      if (sig(s2) !== before || (s2.ok && !s2.ok.disabled)) {
-        selected = true;
-        break;
+    let where = "";
+    for (let round = 0; round < 6 && !closed; round++) {
+      const frames = await collectFrames();
+      for (const f of frames) {
+        const tgt = await usableTarget(f);
+        if (!tgt) continue;
+        try {
+          const r = await tryFixInFrame(tgt);
+          if (r.handled) {
+            handled = true;
+            selected = r.selected;
+            where = f.label;
+            break;
+          }
+        } catch (e) { /* 该 frame 失败换下一个 */ }
       }
-    }
-    // 点确定直到弹窗关闭（最多 3 次），关闭以「选项元素不可见」为准
-    for (let i = 0; i < 3 && !closed; i++) {
-      if (s && s.ok) {
-        await mouseClick(s.ok.x, s.ok.y);
-        await sleepMs(1400);
+      if (handled) break;
+      if (round === 0) await diag("后台声明：弹窗未找到，等待其自动弹出并重试...");
+      if (round === 2) {
+        for (const f of frames) {
+          const tgt = await usableTarget(f);
+          if (tgt) await tryOpenEntry(tgt);
+        }
       }
-      const s3 = await evalJs(DY_DECL_SNAP);
-      if (!s3 || !s3.found) closed = true;
-      else s = s3;
+      await sleepMs(4000);
     }
-    return {
-      ok: true,
-      note: closed
-        ? "已选「个人观点或见解」并确定关闭" + (selected ? "" : "（选中态未确认）")
-        : "弹窗未能关闭，请手动处理",
-    };
+    if (closed) {
+      await removeOverlay();
+      return {
+        ok: true,
+        note: "已选「个人观点或见解」并确定关闭" + (selected ? "" : "（选中态未确认）"),
+      };
+    }
+    if (!handled) {
+      await diag("后台声明：重试超时仍未找到弹窗");
+      return { ok: true, note: "声明弹窗始终未找到（可能未弹出），请手动确认" };
+    }
+    await diag("后台声明：弹窗未能关闭，请手动处理（" + where + "）");
+    return { ok: true, note: "弹窗未能关闭，请手动处理" };
   } catch (e) {
     return { ok: true, note: "自主声明处理异常：" + e.message + "，请手动确认" };
   } finally {
     if (closed) {
       try { await removeOverlay(); } catch (e) {}
     }
+    for (const ft of frameTargets) {
+      try { await chrome.debugger.detach(ft); } catch (e) {}
+    }
     if (attached) {
-      try { await chrome.debugger.detach(target); } catch (e) {}
+      try { await chrome.debugger.detach(mainTarget); } catch (e) {}
     }
   }
 }
