@@ -49,33 +49,38 @@
   }
 
   // v0.9.0：跨 iframe 查找——掘金编辑器实测迁入同源 srcdoc iframe，
-  // q/qVisible 只搜主文档会永远「未定位到」。递归同源 iframe 的
-  // contentDocument（跨域自动跳过），可见优先、无可见取第一个
+  // q/qVisible 只搜主文档会永远「未定位到」。
+  // v0.9.2：改为任意深度递归（此前只查一层，编辑器若嵌套两层 iframe 即致盲），
+  // 同层内可见优先、无可见取第一个；跨域 iframe 自动跳过
   function qDeep(candidates) {
     const hit = qVisible(candidates) || q(candidates);
     if (hit) return hit;
-    for (const f of document.querySelectorAll("iframe")) {
-      try {
-        const d = f.contentDocument;
-        if (!d) continue;
-        for (const s of candidates) {
-          for (const el of d.querySelectorAll(s)) {
+    const dig = (doc, depth) => {
+      if (!doc || depth > 4) return null;
+      for (const s of candidates) {
+        try {
+          for (const el of doc.querySelectorAll(s)) {
             if (el.offsetParent !== null && (el.clientWidth || 0) > 150) return el;
           }
-        }
-      } catch (e) { /* 跨域 iframe 忽略 */ }
-    }
-    for (const f of document.querySelectorAll("iframe")) {
+        } catch (e) { /* 选择器非法时忽略 */ }
+      }
       try {
-        const d = f.contentDocument;
-        if (!d) continue;
-        for (const s of candidates) {
-          const el = d.querySelector(s);
-          if (el) return el;
+        for (const f of doc.querySelectorAll("iframe")) {
+          try {
+            const sub = dig(f.contentDocument, depth + 1);
+            if (sub) return sub;
+          } catch (e) { /* 跨域 iframe 忽略 */ }
         }
-      } catch (e) { /* 跨域 iframe 忽略 */ }
-    }
-    return null;
+      } catch (e) {}
+      for (const s of candidates) {
+        try {
+          const el = doc.querySelector(s);
+          if (el) return el;
+        } catch (e) {}
+      }
+      return null;
+    };
+    return dig(document, 0);
   }
 
   // 精确文本匹配并点击（叶子节点优先，同时点父级容器提高 React 兼容性）
@@ -1116,7 +1121,7 @@
 
   // ---------- 运行入口 ----------
   // 适配器版本号：附在每条结果消息里，用于确认页面运行的是哪一版代码
-  const ADAPTER_VERSION = "0.9.1";
+  const ADAPTER_VERSION = "0.9.2";
 
   // 页面内诊断日志：应用户要求不再在页面上显示打印框，仅输出到控制台
   // （F12 → Console 可看完整日志；后台声明阶段会用 CDP Runtime.consoleAPICalled 同步）

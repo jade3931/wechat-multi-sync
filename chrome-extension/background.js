@@ -931,9 +931,17 @@ const cdpfFocusExpr = (i) => `(function(){
       s.addRange(rg);
     }
   } catch (err) {}
-  return true;
+  // v0.9.2：返回元素签名——调用方与快照候选比对，防止「快照后编辑器
+  // 重挂载、按索引聚焦到错误元素」（掘金重挂载常态，实测「有时空白」）
+  var rr = e.getBoundingClientRect();
+  return {
+    cls: String((e.className && e.className.toString()) || "").slice(0, 40),
+    ph: String((e.getAttribute && e.getAttribute("placeholder")) || "").slice(0, 30),
+    w: Math.round(rr.width), h: Math.round(rr.height)
+  };
 })()`;
-
+// 兼容旧调用形态：真值判断
+const cdpfFocused = (v) => v && typeof v === "object" && typeof v.cls === "string";
 const cdpfLenExpr = (i) => `(function(){
   var list = [];
   function collect(doc, depth) {
@@ -1057,8 +1065,12 @@ async function cdpFillFrames(tabId, kind, payload) {
       })()`);
     } catch (e) {}
   };
-  // 单框填充：幂等预检 → focus 全选 → Input.insertText 替换 → 字数校验
-  const fillOne = async (tgt, i, text, minOk) => {
+  // 单框填充：幂等预检 → focus 全选（签名比对）→ insertText 替换 → 字数校验
+  // v0.9.2：cand 传快照候选对象（含 cls/ph/w/h），聚焦后比对签名——
+  // 快照与聚焦之间编辑器重挂载时索引必然漂移，按索引聚焦会打错元素
+  //（掘金重挂载常态，实测「有时空白」），不匹配则本轮放弃下轮重扫
+  const fillOne = async (tgt, cand, text, minOk) => {
+    const i = cand.i;
     // v0.9.1 幂等：已含目标内容 → 跳过写入直接判成功（重挂载 + 多级兜底
     // 时序下多个写入方会各写一次造成内容重复，实测截图内容翻倍）
     const probe = String(text || "").replace(/\s+/g, "").slice(0, 40);
@@ -1066,7 +1078,14 @@ async function cdpFillFrames(tabId, kind, payload) {
       const len0 = await evalOn(tgt, cdpfLenExpr(i));
       return { ok: typeof len0 === "number" && len0 >= minOk, len: len0, skipped: true };
     }
-    if (!(await evalOn(tgt, cdpfFocusExpr(i)))) return { ok: false, why: "元素已消失" };
+    const sig = await evalOn(tgt, cdpfFocusExpr(i));
+    if (!cdpfFocused(sig)) return { ok: false, why: "元素已消失" };
+    const clsA = String(sig.cls || "").slice(0, 40);
+    const clsB = String(cand.cls || "").slice(0, 40);
+    if (clsA !== clsB || String(sig.ph || "") !== String(cand.ph || "") ||
+        Math.abs(sig.w - cand.w) > 20 || Math.abs(sig.h - cand.h) > 30) {
+      return { ok: false, why: "索引漂移（编辑器重挂载），本轮放弃待重扫" };
+    }
     await selectAll(tgt);
     await chrome.debugger.sendCommand(tgt, "Input.insertText", { text: String(text || "") });
     await sleepMs(1000);
@@ -1147,7 +1166,7 @@ async function cdpFillFrames(tabId, kind, payload) {
           progress("CDP 逐框填充：定位到编辑器（" + hit.c.w + "×" + hit.c.h + "），真实键入正文...");
           const text = payload.markdown;
           const minOk = Math.min(50, Math.max(20, Math.floor(text.length / 4)));
-          const r1 = await fillOne(hit.f.tgt, hit.c.i, text, minOk);
+          const r1 = await fillOne(hit.f.tgt, hit.c, text, minOk);
           if (r1.ok) {
             await clearOverlays(frames);
             await showOkOverlay(
@@ -1176,11 +1195,11 @@ async function cdpFillFrames(tabId, kind, payload) {
           let titleOk = false;
           let bodyOk = false;
           if (hit.title) {
-            const r1 = await fillOne(hit.title.f.tgt, hit.title.i, String(payload.title || "").slice(0, 40), 2);
+            const r1 = await fillOne(hit.title.f.tgt, hit.title, String(payload.title || "").slice(0, 40), 2);
             titleOk = r1.ok;
           }
           if (hit.body) {
-            const r2 = await fillOne(hit.body.f.tgt, hit.body.i, plain, Math.min(50, Math.max(20, Math.floor(plain.length / 4))));
+            const r2 = await fillOne(hit.body.f.tgt, hit.body, plain, Math.min(50, Math.max(20, Math.floor(plain.length / 4))));
             bodyOk = r2.ok;
           }
           if (bodyOk || titleOk) {

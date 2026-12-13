@@ -235,6 +235,10 @@ for (const id of registered) {
   if (/cdpfContainsExpr\b/.test(bgSrc) && /skipped: true/.test(bgSrc))
     ok("CDP fillOne 已接幂等预检（含目标内容则跳过写入）");
   else bad("CDP fillOne 缺幂等预检", "重试/多级兜底会重复写入（内容翻倍）");
+  // v0.9.2 索引漂移守卫防回归：快照与聚焦之间编辑器重挂载会打错元素（有时空白）
+  if (/cdpfFocused\b/.test(bgSrc) && /索引漂移/.test(bgSrc))
+    ok("CDP fillOne 已接签名比对（防快照后重挂载索引漂移）");
+  else bad("CDP fillOne 缺签名比对", "重挂载竞态下按索引聚焦到错误元素，键入落空（空白）");
   if (/includes\(probe\)\) return "already"/.test(adapterSrc))
     ok("fillCodeEditor 已接幂等守卫（已含目标内容不再写入）");
   else bad("fillCodeEditor 缺幂等守卫", "编辑器残留内容时再写入会重复");
