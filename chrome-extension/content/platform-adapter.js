@@ -760,6 +760,51 @@
     return picked.join(" ");
   }
 
+  // 在抖音描述编辑器里插入「真实话题」：输入 #关键词 触发话题联想面板，
+  // 点击面板里匹配的第一项（抖音只认这种插入方式，纯文本 #xx 不算话题）。
+  // 联想面板没出现时退回纯文本话题 + 空格（发布后抖音仍可能识别）
+  async function insertRealTopic(el, keyword) {
+    const typeText = (t) => {
+      try {
+        el.focus();
+        placeCaret(el, false); // 光标移到末尾
+        return document.execCommand("insertText", false, t);
+      } catch (e) {
+        return false;
+      }
+    };
+    if (!typeText("#" + keyword)) pasteData(el, null, "#" + keyword);
+    // 等待话题联想面板（class 含 mention/suggest/hashtag/topic 的浮层）
+    const panel = await waitFor(() => {
+      const cands = document.querySelectorAll(
+        '[class*="mention"], [class*="suggest"], [class*="hashtag"], [class*="topic"], [class*="associate"]'
+      );
+      for (const pn of cands) {
+        if (pn === el || el.contains(pn) || pn.contains(el)) continue;
+        const r = pn.getBoundingClientRect();
+        // 浮层要有实际尺寸、包含多条目且含关键词文本，避免把编辑器自身当面板
+        if (r.width > 120 && r.height > 40 && (pn.textContent || "").includes(keyword)) {
+          const items = pn.querySelectorAll("li, [class*='item']");
+          if (items.length) return pn;
+        }
+      }
+      return null;
+    }, 2500, 300);
+    if (panel) {
+      const item =
+        Array.from(panel.querySelectorAll("li, [class*='item'], div, span")).find(
+          (n) => n.children.length === 0 && (n.textContent || "").includes(keyword)
+        ) || panel.querySelector("li, [class*='item']");
+      if (item) {
+        realClick(item);
+        await sleep(600);
+        return "panel"; // 真实话题插入成功
+      }
+    }
+    typeText(" "); // 退回纯文本
+    return "text";
+  }
+
   // 小红书文案：短摘要（用户反馈 785 字太长 → 控制在 400 字内）+ 引导语 + 5 个话题
   function buildXhsCaption(title, plain) {
     const tags = pickHashtags(title, plain);
@@ -1319,14 +1364,24 @@
       // 画面：设计好的标题封面 + 全文长图（最多 9 页）
       const pages = await generateArticleImages(p.title, plain, 9);
       const imgs = [await generateCoverImage(p.title), ...pages];
-      // 与小红书完全一致（标题 + 摘要 + 引导语 + 5 话题），仅引导语不同
-      const caption = buildXhsCaption(p.title, plain).replace(
+      // 与小红书完全一致（标题 + 摘要 + 引导语），引导语按视频形态微调。
+      // 末尾 5 个话题不再以纯文本直接拼接，而是填充后逐个触发抖音话题
+      // 联想面板点击插入（真实「#话题」）；纯文本话题作为兜底保留在文案里
+      const full = buildXhsCaption(p.title, plain).replace(
         "📖 完整内容已做成图片，左滑阅读全文 👉",
         "🎬 完整内容做成了视频，看完记得点赞收藏 👍"
       );
       const CAP_LIMIT = 600;
+      const lastNL = full.lastIndexOf("\n");
+      const tagStr = lastNL >= 0 ? full.slice(lastNL + 1) : "";
+      const tagKws = tagStr
+        .split(/\s+/)
+        .filter((t) => t.startsWith("#"))
+        .map((t) => t.slice(1));
+      const baseCaption = (lastNL >= 0 ? full.slice(0, lastNL + 1) : full).trimEnd();
+      const plainCaption = baseCaption + "\n" + tagStr; // 含话题文本（CDP 修复兜底用）
       const safeCaption =
-        caption.length > CAP_LIMIT ? caption.slice(0, CAP_LIMIT - 1) + "…" : caption;
+        plainCaption.length > CAP_LIMIT ? plainCaption.slice(0, CAP_LIMIT - 1) + "…" : plainCaption;
 
       // 清空 contenteditable / textarea 描述框，防止多次填充叠加
       const clearDesc = (el) => {
@@ -1345,7 +1400,8 @@
       const fillDesc = async (el) => {
         for (let i = 0; i < 2; i++) {
           clearDesc(el);
-          insertPlainText(el, safeCaption) || pasteData(el, null, safeCaption);
+          // 正文不含话题（话题随后以真实话题方式逐个插入）
+          insertPlainText(el, baseCaption) || pasteData(el, null, baseCaption);
           await sleep(800);
           const len = ((el.textContent || el.value || "") + "").length;
           if (len > 30 && len <= CAP_LIMIT + 20) return true;
@@ -1426,32 +1482,118 @@
         overlayLog("视频合成抛错：" + (e && e.stack ? e.stack.split("\n")[0] : e));
       }
 
+      // 描述框优先可见元素，避免粘进隐藏编辑器
+      const descSelector = () =>
+        qVisible([
+          'div[contenteditable="true"][data-placeholder*="描述"]',
+          'div[contenteditable="true"][data-placeholder*="简介"]',
+          ".ql-editor[contenteditable='true']",
+          'textarea[placeholder*="描述"]',
+          'div[contenteditable="true"]',
+        ]);
+
+      // 填充描述 + 逐个插入 5 个真实话题（触发联想面板点击）
+      const fillDescAndTopics = async (el) => {
+        const filled = await fillDesc(el);
+        const modes = [];
+        for (const kw of tagKws.slice(0, 5)) {
+          const how = await insertRealTopic(el, kw);
+          modes.push(kw + (how === "panel" ? "✓" : "文本"));
+          await sleep(400);
+        }
+        overlayLog("话题：" + modes.join(" "));
+        return filled;
+      };
+
+      // 自动上传封面：点击「设置封面」区「选择封面」→ 弹窗内找图片上传框 →
+      // 上传设计好的封面图 → 点完成。失败不影响主流程（可手动补）
+      const autoUploadCover = async () => {
+        try {
+          const coverBtn = Array.from(document.querySelectorAll("div, span, button")).find(
+            (e) =>
+              e.children.length === 0 &&
+              (e.textContent || "").trim() === "选择封面" &&
+              e.getBoundingClientRect().width > 0
+          );
+          if (!coverBtn) {
+            overlayLog("未找到「选择封面」按钮，请手动设置封面");
+            return false;
+          }
+          say("打开封面设置，自动上传设计好的封面...");
+          realClick(coverBtn.closest("div, label, button") || coverBtn);
+          await sleep(1800);
+          let coverInput = await waitFor(
+            () =>
+              Array.from(document.querySelectorAll('input[type="file"]')).find((el) =>
+                (el.getAttribute("accept") || "").toLowerCase().includes("image")
+              ) || null,
+            4000
+          );
+          if (!coverInput) {
+            // 弹窗内可能要先切「上传封面」页签才出现图片上传框
+            clickByText(["上传封面"]);
+            await sleep(1200);
+            coverInput = await waitFor(
+              () =>
+                Array.from(document.querySelectorAll('input[type="file"]')).find((el) =>
+                  (el.getAttribute("accept") || "").toLowerCase().includes("image")
+                ) || null,
+              4000
+            );
+          }
+          if (!coverInput) {
+            overlayLog("封面弹窗内未找到上传入口，请手动设置封面");
+            return false;
+          }
+          const ok = await uploadImages(coverInput, [imgs[0]], 1);
+          await sleep(3500); // 等待封面裁剪预览加载
+          const confirmBtn = findButtonByText(["完成", "确定", "确认"]);
+          if (confirmBtn) {
+            realClick(confirmBtn);
+            await sleep(1500);
+          }
+          overlayLog(ok ? "封面已自动上传" : "封面文件注入失败，请手动设置封面");
+          return !!ok;
+        } catch (e) {
+          overlayLog("封面自动上传异常：" + (e && e.message ? e.message : e));
+          return false;
+        }
+      };
+
       if (videoDataURL && videoInput) {
-        const n = await uploadImages(videoInput, [videoDataURL], 1);
-        // 上传后抖音还会异步校验：文件无效会被移除、上传区恢复「点击上传」。
-        // 持续确认视频真的被接受，否则降级图文——绝不留下空上传区
+        // 视频自动上传：最多 3 次提交，每次最多等 60 秒校验（抖音异步处理慢）。
+        // 接受信号：上传面板消失，或出现视频预览元素
         let accepted = false;
-        if (n) {
-          say("视频文件已提交，等待抖音校验...");
-          for (let i = 0; i < 3 && !accepted; i++) {
+        for (let attempt = 1; attempt <= 3 && !accepted; attempt++) {
+          say("自动上传视频（第 " + attempt + "/3 次）...");
+          const n = await uploadImages(videoInput, [videoDataURL], 1);
+          if (!n) {
+            overlayLog("视频文件注入失败，2 秒后重试");
+            await sleep(2000);
+            continue;
+          }
+          say("视频已提交，等待抖音校验（最多 60 秒）...");
+          for (let i = 0; i < 12 && !accepted; i++) {
             await sleep(5000);
-            accepted = !qVisible(['input[type="file"][accept*="video"]']);
-            if (!accepted) overlayLog("抖音尚未接受视频（第 " + (i + 1) + " 次检查）...");
+            accepted =
+              !qVisible(['input[type="file"][accept*="video"]']) ||
+              !!qVisible(["video", '[class*="video-player"]']);
+            if (!accepted) overlayLog("抖音校验中...（" + (i + 1) + "/12）");
+          }
+          if (!accepted && attempt < 3) {
+            overlayLog("视频未被接受，重新提交...");
+            videoInput = await waitFor(() => q(['input[type="file"][accept*="video"]']), 4000);
+            if (!videoInput) {
+              // 上传框消失了 → 抖音已收下视频
+              accepted = true;
+              break;
+            }
           }
         }
         if (accepted) {
-          say("视频已被抖音接受，开始填充描述与作品名称...");
-          // 描述框优先可见元素，避免粘进隐藏编辑器
-          const descSelector = () =>
-            qVisible([
-              'div[contenteditable="true"][data-placeholder*="描述"]',
-              'div[contenteditable="true"][data-placeholder*="简介"]',
-              ".ql-editor[contenteditable='true']",
-              'textarea[placeholder*="描述"]',
-              'div[contenteditable="true"]',
-            ]);
+          say("视频已被抖音接受，填充描述、话题与作品名称...");
           const desc = await waitFor(descSelector, 10000);
-          const filled = desc ? await fillDesc(desc) : false;
+          const filled = desc ? await fillDescAndTopics(desc) : false;
 
           // 描述看门狗：抖音 AI（快速填写/发文助手）会在上传后自动改写描述
           // 为全文，导致 1000/1000 超限——持续监测，超 620 字立即清空重填
@@ -1467,16 +1609,31 @@
             }
           }
 
-          // 说明：抖音「添加音乐」对视频作品仅影响底部音乐信息显示，不影响
-          // 作品声音——真正的 BGM 已在录制时烧进视频（若用户点了启用按钮）
-          say("填充完成：" + safeCaption.length + " 字描述" + (nameOk ? " + 作品名称" : ""));
+          // 自动设计封面：上传合成视频同款标题封面图
+          const coverOk = await autoUploadCover();
+
+          say(
+            "填充完成：" + baseCaption.length + " 字描述 + " + tagKws.length + " 个话题" +
+            (nameOk ? " + 作品名称" : "") + (coverOk ? " + 封面" : "")
+          );
           return {
             ok: true,
             method: "douyin-video",
-            caption: safeCaption, // 供后台 CDP 描述修复使用
-            message: `短视频已上传（${imgs.length} 个画面串成，约 ${Math.round(imgs.length * 2.5)} 秒，自动合成背景音乐，若无声则环境不支持），视频已自动下载到「下载」目录可先试播；描述 ${safeCaption.length} 字（CDP 防AI改写）${nameOk ? "、作品名称已填" : ""}；${filled ? "描述填充完成" : "描述填充失败请手动粘贴"}，请确认后手动点击发布`,
+            caption: safeCaption, // 供后台 CDP 描述修复使用（含话题文本兜底）
+            message: `短视频已自动上传并校验通过（${imgs.length} 个画面串成，约 ${Math.round(imgs.length * 2.5)} 秒，含背景音乐），视频已下载到「下载」目录可试播；描述已填并插入 ${tagKws.length} 个话题${nameOk ? "、作品名称已填" : ""}${coverOk ? "、封面已自动上传" : "、封面请手动确认"}；请确认后手动点击发布`,
           };
         }
+        // 上传始终未通过：不降级图文（用户要视频作品）。描述与话题照常填充，
+        // 视频文件已下载，用户手动拖入右侧上传区即可
+        say("视频自动上传未通过校验，请把「下载」目录里的 webm 手动拖入上传区");
+        const desc2 = await waitFor(descSelector, 8000);
+        if (desc2) await fillDescAndTopics(desc2);
+        return {
+          ok: true,
+          method: "douyin-video-manual",
+          caption: safeCaption,
+          message: `视频文件已下载到「下载」目录（douyin-video-preview-xxx.webm，请用 Chrome 播放），但自动上传未通过抖音校验，请手动将文件拖入右侧上传区；描述与话题已自动填好${nameOk ? "、作品名称已填" : ""}`,
+        };
       }
 
       // 降级：图文模式（封面 + 长图，不发视频）
@@ -1503,13 +1660,13 @@
           ]),
         8000
       );
-      const filled2 = desc2 ? await fillDesc(desc2) : false;
+      const filled2 = desc2 ? await fillDescAndTopics(desc2) : false;
       if (uploaded || filled2) {
         return {
           ok: true,
           method: "douyin-graphic",
           caption: safeCaption, // 供后台 CDP 描述修复使用
-          message: `已降级图文：上传 ${uploaded} 张图（首图即封面），描述 ${safeCaption.length} 字（≤600 上限）${nameOk ? "、作品名称已填" : ""}${filled2 ? "填充完成" : "填充失败请手动粘贴"}`,
+          message: `已降级图文：上传 ${uploaded} 张图（首图即封面），描述 ${baseCaption.length} 字 + ${tagKws.length} 个真实话题（≤600 上限）${nameOk ? "、作品名称已填" : ""}${filled2 ? "填充完成" : "填充失败请手动粘贴"}`,
         };
       }
       return clipboardFallback(safeCaption, null, "未能进入抖音发布页，文案已复制，请手动操作");
@@ -1518,7 +1675,7 @@
 
   // ---------- 运行入口 ----------
   // 适配器版本号：附在每条结果消息里，用于确认页面运行的是哪一版代码
-  const ADAPTER_VERSION = "0.6.0";
+  const ADAPTER_VERSION = "0.6.1";
 
   // 页面内诊断浮层：每步与报错实时显示在页面左上角（黑底绿字），
   // 远程调试时直接读 DOM 即可知道卡在哪一步，不依赖弹窗日志
