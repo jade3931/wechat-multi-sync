@@ -1,6 +1,11 @@
 ---
 name: wechat-multi-sync
+version: 0.9.4
+display_name: 公众号多平台同步助手
+display_name_en: WeChat Multi Sync
 description: 把微信公众号文章一键同步/多平台分发到 CSDN、知乎、掘金、简书、今日头条、百家号、小红书、抖音。当用户要求"同步公众号文章"、"多平台发布"、"一键分发"、"把文章发到知乎/掘金/CSDN/头条/百家号/小红书/抖音"等场景时使用。通过抓取公众号文章转 Markdown + 浏览器自动化在各平台后台发布，默认先存草稿、经用户确认后正式发布。
+description_zh: 把微信公众号文章一键同步/多平台分发到 CSDN、知乎、掘金、简书、今日头条、百家号、小红书、抖音。抓取公众号文章转 Markdown + 浏览器自动化在各平台后台发布，默认先存草稿、经用户确认后正式发布。
+description_en: Sync a WeChat Official Account article to 8 platforms (CSDN, Zhihu, Juejin, Jianshu, Toutiao, Baijiahao, Xiaohongshu, Douyin) in one click. Fetches the article into Markdown with local images, then publishes via browser automation as drafts for confirmation.
 agent_created: true
 author: jade3931
 author_email: 506246544@qq.com
