@@ -1121,7 +1121,7 @@
 
   // ---------- 运行入口 ----------
   // 适配器版本号：附在每条结果消息里，用于确认页面运行的是哪一版代码
-  const ADAPTER_VERSION = "0.9.3";
+  const ADAPTER_VERSION = "0.9.4";
 
   // 页面内诊断日志：应用户要求不再在页面上显示打印框，仅输出到控制台
   // （F12 → Console 可看完整日志；后台声明阶段会用 CDP Runtime.consoleAPICalled 同步）

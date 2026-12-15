@@ -250,6 +250,11 @@ for (const id of registered) {
   if (/假成功/.test(bgSrc) && /cdpVerifyFilled\(tab\.id, minLen, true\)/.test(bgSrc))
     ok("掘金已接「假成功」复查（成功判定后 3 秒复核内容还在才放行）");
   else bad("掘金缺假成功复查", "成功判定后重挂载清空会漏网（保存成功但正文空白）");
+  // v0.9.4 结构性根因守卫：CM6 虚拟滚动下 textContent 只有可见行，
+  // 所有校验必须优先读 state.doc，否则长文填好了仍判字数不足→空白
+  if (/__wmsCmText/.test(bgSrc) && /state\.doc\.toString/.test(bgSrc))
+    ok("CM6 虚拟滚动防护：校验优先读 state.doc（长文全文，非可见行）");
+  else bad("缺 CM6 全文读取", "CM6 虚拟滚动下 textContent 只有几十行，长文误判空白");
 
   console.log("");
   if (failures === 0) {

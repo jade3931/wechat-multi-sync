@@ -354,54 +354,82 @@ async function mwFillJuejin(p) {
     dig(document, 0);
     return docs;
   };
+  // v0.9.4：CM6 实例查找不再依赖固定的 .cm-editor.cmView 结构——从任意
+  // 可编辑元素向上遍历祖先找 cmView expando（MAIN world 可见），DOM 形态
+  // 变化也能拿到 EditorView。全文读取一律走 state.doc（虚拟滚动下
+  // textContent 只有可见行，长文会误判字数不足→空白）。
+  const viewOf = (el) => {
+    try {
+      let node = el;
+      for (let d = 0; node && d < 6; d++) {
+        let v = node.cmView;
+        if (v && v.view) v = v.view;
+        if (v && v.state && v.state.doc && typeof v.dispatch === "function") return v;
+        node = node.parentElement;
+      }
+    } catch (e) {}
+    return null;
+  };
+  const fullText = (el) => {
+    const v = viewOf(el);
+    if (v) return v.state.doc.toString();
+    return (el.value !== undefined && el.value !== null ? el.value : el.textContent) || "";
+  };
   // 最多 8 轮 × 2 秒：覆盖草稿创建后的整段重挂载窗口
   for (let round = 0; round < 8; round++) {
     if (round > 0) await sleep(2000);
     for (const doc of docsOf()) {
-      const ed = doc.querySelector(".cm-editor");
-      const content = ed ? ed.querySelector(".cm-content") : null;
-      if (!ed || !content) continue;
-      // 幂等：已含目标内容（此前路径写入且未被清）→ 直接成功
-      if (probe && norm(content.textContent || "").includes(probe)) {
-        return { ok: true, method: "mw-cm6", message: "正文已确认写入掘金编辑器（CodeMirror，字数 " + (content.textContent || "").length + "）" };
-      }
-      // 方式 1：CodeMirror 6 官方 API（dom.cmView.view.dispatch 整文档替换）
-      try {
-        const v = ed.cmView && (ed.cmView.view || ed.cmView);
-        if (v && v.state && v.state.doc && typeof v.dispatch === "function") {
-          v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: md } });
-          await sleep(800);
-          const len = v.state.doc.length;
-          if (len >= okLen) {
-            return { ok: true, method: "mw-cm6", message: "正文已用 CodeMirror 官方 API 写入掘金编辑器（" + len + " 字，Markdown 语法保留）" };
+      const eds = Array.from(doc.querySelectorAll(".cm-content, [contenteditable]:not([contenteditable=false]), textarea"));
+      for (const ed of eds) {
+        const r = ed.getBoundingClientRect();
+        if (r.width <= 100 || r.height <= 20) continue;
+        const ph = (ed.getAttribute && (ed.getAttribute("placeholder") || ed.getAttribute("data-placeholder") || "")) || "";
+        const cls = String(ed.className || "");
+        const v = viewOf(ed);
+        // 标题框（非 CM6 且带标题特征）跳过
+        if (!v && /标题|title/i.test(ph + " " + cls)) continue;
+        const cur = fullText(ed);
+        // 幂等：已含目标全文片段（去空白）→ 直接成功
+        if (probe && norm(cur).includes(probe)) {
+          return { ok: true, method: "mw-cm6", message: "正文已确认写入掘金编辑器（字数 " + cur.length + "）" };
+        }
+        // 方式 1：CodeMirror 6 官方 API（state.doc 整文档替换，虚拟滚动免疫）
+        if (v) {
+          try {
+            v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: md } });
+            await sleep(600);
+            const len = v.state.doc.length;
+            if (len >= okLen) {
+              return { ok: true, method: "mw-cm6", message: "正文已用 CodeMirror 官方 API 写入掘金编辑器（" + len + " 字，Markdown 语法保留）" };
+            }
+            notes.push("dispatch后doc=" + len);
+          } catch (e) {
+            notes.push("dispatch异常:" + String((e && e.message) || e).slice(0, 60));
           }
-          notes.push("dispatch后doc=" + len);
         } else {
-          notes.push("cmView缺失");
+          // 方式 2：非 CM6 编辑器——主世界 focus + 显式 Range 全选 + insertText
+          try {
+            ed.focus();
+            const sel = doc.getSelection();
+            const rg = doc.createRange();
+            rg.selectNodeContents(ed);
+            sel.removeAllRanges();
+            sel.addRange(rg);
+            doc.execCommand("insertText", false, md);
+            await sleep(1000);
+            const len = fullText(ed).length;
+            if (len >= okLen) {
+              return { ok: true, method: "mw-execcommand", message: "正文已用主世界 insertText 写入掘金编辑器（" + len + " 字）" };
+            }
+            notes.push("insertText后=" + len);
+          } catch (e) {
+            notes.push("insertText异常:" + String((e && e.message) || e).slice(0, 60));
+          }
         }
-      } catch (e) {
-        notes.push("dispatch异常:" + String((e && e.message) || e).slice(0, 80));
-      }
-      // 方式 2：主世界 focus + Selection 全选 + execCommand insertText（同文档 API）
-      try {
-        content.focus();
-        const sel = doc.getSelection();
-        const rg = doc.createRange();
-        rg.selectNodeContents(content);
-        sel.removeAllRanges();
-        sel.addRange(rg);
-        doc.execCommand("insertText", false, md);
-        await sleep(1200);
-        if ((content.textContent || "").length >= okLen) {
-          return { ok: true, method: "mw-execcommand", message: "正文已用主世界 insertText 写入掘金编辑器" };
-        }
-        notes.push("insertText后=" + (content.textContent || "").length);
-      } catch (e) {
-        notes.push("insertText异常:" + String((e && e.message) || e).slice(0, 80));
       }
     }
   }
-  return { ok: false, message: "主世界 CM6 写入未生效：" + notes.slice(-3).join("；") };
+  return { ok: false, message: "主世界写入未生效：" + notes.slice(-3).join("；") };
 }
 
 const MW_FILLERS = { toutiao: mwFillToutiao, baijiahao: mwFillBaijiahao, juejin: mwFillJuejin };
@@ -910,6 +938,28 @@ async function cdpFixDeclaration(tabId) {
 // 实测掘金编辑器重挂载后迁入同源 iframe（诊断反复出现「本 frame 无编辑区域，
 // 1 个 iframe」），旧快照对同源 iframe 完全致盲。SNAP/FOCUS/LEN 三个表达式
 // 必须使用完全一致的遍历顺序，保证候选索引 i 三处对齐
+//
+// v0.9.4 ★结构性根因：掘金编辑器是 CodeMirror 6，采用虚拟滚动——DOM 的
+// .cm-content 只渲染视口内可见的几十行，长文全文在 EditorView.state.doc 里，
+// textContent 读不到。此前三处校验（终判/字数/幂等）全读 textContent，导致
+// 长文「写成功了但校验字数不足」→ 判失败 → 降级乱写 → 清空空白。
+// CDP Runtime.evaluate 运行在 MAIN world，可访问 DOM expando cmView，
+// 故统一改为优先读 state.doc.toString()，读不到才回退 textContent。
+const CM6_TEXT_FN = `
+  function __wmsCmText(e) {
+    try {
+      var ed = (e.closest && e.closest(".cm-editor")) || null;
+      var v = (ed && ed.cmView) || e.cmView;
+      if (v && v.view) v = v.view;
+      if (v && v.state && v.state.doc) {
+        var s = (v.state.doc.toString && v.state.doc.toString()) || "";
+        if (s.length) return s;
+      }
+    } catch (err) {}
+    return (e.value !== undefined && e.value !== null ? e.value : e.textContent) || "";
+  }
+`;
+
 const CDPF_SNAP = `(function(){
   var out = { cands: [], tab: null, iframes: 0 };
   try {
@@ -1022,6 +1072,7 @@ const cdpfFocusExpr = (i) => `(function(){
 // 兼容旧调用形态：真值判断
 const cdpfFocused = (v) => v && typeof v === "object" && typeof v.cls === "string";
 const cdpfLenExpr = (i) => `(function(){
+  ${CM6_TEXT_FN}
   var list = [];
   function collect(doc, depth) {
     if (!doc || depth > 4) return;
@@ -1044,11 +1095,12 @@ const cdpfLenExpr = (i) => `(function(){
   collect(document, 0);
   var e = list[${i}];
   if (!e) return -1;
-  return ((e.value !== undefined ? e.value : e.textContent) || "").length;
+  return __wmsCmText(e).length;
 })()`;
 
 // v0.9.1 幂等预检：候选元素内容（去空白后）已含目标片段 → 已写过
 const cdpfContainsExpr = (i, snippet) => `(function(){
+  ${CM6_TEXT_FN}
   var list = [];
   function collect(doc, depth) {
     if (!doc || depth > 4) return;
@@ -1071,7 +1123,7 @@ const cdpfContainsExpr = (i, snippet) => `(function(){
   collect(document, 0);
   var e = list[${i}];
   if (!e) return false;
-  var t = ((e.value !== undefined ? e.value : e.textContent) || "").replace(/\\s+/g, "");
+  var t = __wmsCmText(e).replace(/\\s+/g, "");
   return t.indexOf(${JSON.stringify(snippet)}) !== -1;
 })()`;
 async function cdpFillFrames(tabId, kind, payload) {
@@ -1315,6 +1367,7 @@ async function cdpFillFrames(tabId, kind, payload) {
 // 「内容填好了还报错」）。等几秒再跨 frame 读实际字数，达标直接改判成功。
 // 扫描范围：主文档 + 同源 iframe 递归（contentDocument 可达时）+ OOPIF 独立 target
 const CDPF_VERIFY_EXPR = `(function(){
+  ${CM6_TEXT_FN}
   var out = 0, where = "", list = [], ifr = [];
   function scan(doc, depth, tag){
     if (!doc || depth > 4) return;
@@ -1324,7 +1377,7 @@ const CDPF_VERIFY_EXPR = `(function(){
         var e = es[i];
         var ph = (e.getAttribute && (e.getAttribute("placeholder") || "")) || "";
         var cls = String(e.className || "");
-        var t = (e.value !== undefined && e.value !== null ? e.value : e.textContent) || "";
+        var t = __wmsCmText(e);
         var r = e.getBoundingClientRect();
         // 诊断清单：所有可见编辑区（标题框也列出并标注，便于人工判读）
         if (r.width > 0 && list.length < 4) {
