@@ -3,6 +3,7 @@
   "name": "公众号多平台同步助手",
   "version": "0.9.3",
   "description": "一键把微信公众号文章同步到 CSDN、知乎、掘金、简书、今日头条、百家号、小红书、抖音",
+  "author": "jade3931 (506246544@qq.com)",
   "permissions": ["scripting", "tabs", "storage", "debugger", "offscreen"],
   "host_permissions": ["<all_urls>"],
   "action": {

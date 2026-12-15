@@ -73,4 +73,12 @@ wechat-multi-sync/
 
 ## License
 
-MIT
+MIT © 2026 jade3931
+
+## 开发者信息
+
+- **作者**: jade3931（黄公子AI企效说）
+- **邮箱**: 506246544@qq.com
+- **GitHub**: https://github.com/jade3931
+- **仓库**: https://github.com/jade3931/wechat-multi-sync
+
