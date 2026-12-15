@@ -43,7 +43,7 @@
 
 ## WorkBuddy 技能安装与使用
 
-1. 在 WorkBuddy 中导入 `dist/wechat-multi-sync.zip`（或把 `workbuddy-skill/` 放入 `~/.workbuddy/skills/wechat-multi-sync`）
+1. 在 WorkBuddy 中导入 `dist/wechat-multi-sync-skill.zip`（技能包；`dist/wechat-multi-sync.zip` 是 Chrome 插件包，勿混用；或把 `workbuddy-skill/` 放入 `~/.workbuddy/skills/wechat-multi-sync`）
 2. 安装依赖：`pip3 install requests beautifulsoup4`
 3. 对 WorkBuddy 说：
    - 「把这篇文章同步到知乎和掘金：<公众号链接>」
@@ -69,7 +69,7 @@ wechat-multi-sync/
 └── dist/                       # 构建产物（不入库）：WorkBuddy 技能打包 zip
 ```
 
-> 技能 zip 可用 WorkBuddy 技能打包工具（或 `zip -r wechat-multi-sync.zip workbuddy-skill/`）生成后上传开发者平台。
+> 技能 zip 可用 WorkBuddy 技能打包工具（或 `zip -r wechat-multi-sync-skill.zip workbuddy-skill/`）生成后上传开发者平台。
 
 ## License
 
@@ -77,7 +77,7 @@ MIT © 2026 jade3931
 
 ## 开发者信息
 
-- **作者**: jade3931（黄公子AI企效说）
+- **作者**: jade3931（黄公子论AI）
 - **邮箱**: 506246544@qq.com
 - **GitHub**: https://github.com/jade3931
 - **仓库**: https://github.com/jade3931/wechat-multi-sync

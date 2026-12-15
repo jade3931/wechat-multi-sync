@@ -4,7 +4,7 @@ description: 把微信公众号文章一键同步/多平台分发到 CSDN、知�
 agent_created: true
 author: jade3931
 author_email: 506246544@qq.com
-author_profile: 黄公子AI企效说（公众号）｜https://github.com/jade3931
+author_profile: 黄公子论AI（公众号）｜https://github.com/jade3931
 homepage: https://github.com/jade3931/wechat-multi-sync
 ---
 
