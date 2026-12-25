@@ -82,3 +82,8 @@ MIT © 2026 jade3931
 - **GitHub**: https://github.com/jade3931
 - **仓库**: https://github.com/jade3931/wechat-multi-sync
 
+## 支持我的创作
+
+我在公众号「黄公子论AI」持续分享 AI 效率与企业效能实践，也在 GitHub 开源实用工具、独立开发微信小程序「拾音」。
+
+欢迎通过爱发电支持后续开发与内容创作：**https://afdian.com/a/jade666**
